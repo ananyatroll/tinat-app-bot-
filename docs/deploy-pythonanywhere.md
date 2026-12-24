@@ -1,5 +1,9 @@
 # Deploying the Tinat bot to PythonAnywhere (Free Tier)
 
+> **Older setup, kept for reference.** The bot now runs on Railway with long
+> polling (see the README). `wsgi.py` no longer registers the webhook; run
+> `deploy.py` if you go back to this setup.
+
 This guide migrates the Node.js bot to Python/Flask running in webhook mode.
 PythonAnywhere's Free Tier has no background tasks and no long-polling, so the
 bot lives entirely inside Flask request handlers: Telegram pings
@@ -31,7 +35,6 @@ structure. On the **Files** tab create/upload:
 ├── .env                      (optional, only for local testing)
 ├── scripts/
 │   └── backup.py
-├── phrases/                  # one .txt per pool, one phrase per line
 │   ├── euee-prep.txt
 │   ├── freshman.txt
 │   ├── uat.txt
@@ -47,7 +50,7 @@ structure. On the **Files** tab create/upload:
 ```
 
 `data/`, `exports/`, and `backups/` are created automatically; you only need
-to upload `phrases/`, `scripts/`, and the code.
+to upload `scripts/` and the code.
 
 ## 3. WSGI configuration
 
@@ -88,7 +91,6 @@ Optional:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PACKAGES_JSON` | the 5 default packages (EUEE Prep, Freshman, UAT, University Department, Exit Exam) | JSON array to override the package list |
-| `PHRASES_DIR` | `./phrases` | Phrase pool folder |
 | `DATA_DIR` | `./data` | JSON stores |
 | `EXPORTS_DIR` | `./exports` | Excel output |
 | `USERS_FILE` / `VOUCHERS_FILE` / `ENTITLEMENTS_FILE` | `data/users.json` / `data/vouchers.json` / `data/entitlements.json` | Store file paths |
@@ -100,7 +102,7 @@ variables always win), which is handy for running the bot locally.
 ## 5. Deployment checklist
 
 1. **Upload code** — Files tab -> upload `flask_app.py`, `wsgi.py`,
-   `deploy.py`, `requirements.txt`, the `scripts/` folder, and the `phrases/`
+   `deploy.py`, `requirements.txt` and the `scripts/`
    folder into `/home/<username>/tinat-bot/`.
 2. **Install dependencies** — open a **Bash console** and run:
 
@@ -119,13 +121,8 @@ variables always win), which is handy for running the bot locally.
    python ~/tinat-bot/deploy.py
    ```
 
-   Or manually with curl:
-
-   ```bash
-   curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
-     -d url="https://<username>.pythonanywhere.com/telegram-webhook" \
-     -d allowed_updates='["message","callback_query"]'
-   ```
+   Do not register it by hand with curl: the bot also sends Telegram a secret,
+   and refuses every update that arrives without it.
 
    `wsgi.py` re-registers the webhook automatically on every web-app reload,
    so this is only needed for the first setup.
@@ -203,9 +200,6 @@ Troubleshooting "bot stopped responding":
 
 ## 9. Error handling & edge cases
 
-- **Empty phrase pool**: approval refuses with an admin message ("No voucher
-  phrases left for package ... Refill phrases/<pool>.txt") and the request
-  stays `pending`; no phrase is double-issued.
 - **Duplicate callback**: re-delivered Approve/Reject callbacks are idempotent
   — the request is checked for `status == 'pending'` before reserving again.
 - **Webhook retries**: Telegram webhook delivery is at-least-once. Every update

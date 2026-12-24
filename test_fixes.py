@@ -1,0 +1,400 @@
+"""End-to-end checks of the buyer, admin and app flows. No network is used."""
+
+import hashlib
+import hmac
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+from urllib.parse import urlencode
+
+import flask_app as f
+import run_local
+
+ADMIN, BUYER, OTHER = 1, 77, 88
+STORES = ('USERS_FILE', 'VOUCHERS_FILE', 'ENTITLEMENTS_FILE', 'PURCHASES_FILE',
+          'PACKAGES_FILE', 'ACCESS_TOKENS_FILE', 'AUTH_TOKENS_FILE', 'PROCESSED_UPDATES_FILE')
+
+
+def read_file(path):
+    with open(path, encoding='utf-8') as fh:
+        return fh.read()
+
+
+def write_file(path, text):
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+
+
+class BotTestCase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.sent = []
+        self.member_reply = {'ok': True, 'result': {'status': 'member'}}
+        values = {name: os.path.join(self.dir, name.lower() + '.json') for name in STORES}
+        values.update(ADMIN_CHAT_ID=str(ADMIN), SUPPORT_CHAT_ID='', TELEGRAM_BOT_TOKEN='1:FAKE',
+                      EXPORTS_DIR=os.path.join(self.dir, 'exports'), tg_call=self.fake_telegram)
+        for name, value in values.items():
+            patcher = mock.patch.object(f, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        f.RATE_LIMIT.clear()
+        self.client = f.app.test_client()
+
+    def fake_telegram(self, method, timeout=30, **kwargs):
+        self.sent.append((method, kwargs.get('json') or kwargs.get('data')))
+        return self.member_reply if method == 'getChatMember' else {'ok': True, 'result': {}}
+
+    def texts(self, chat_id=None):
+        return [p['text'] for m, p in self.sent if m in ('sendMessage', 'editMessageText')
+                and (chat_id is None or str(p['chat_id']) == str(chat_id))]
+
+    def dispatch(self, update):
+        return f.handle_callback(update) or f.handle_message(update) or f.handle_contact(update)
+
+    def say(self, text, uid=BUYER):
+        self.sent.clear()
+        return self.dispatch({'message': {'chat': {'id': uid}, 'from': {'id': uid, 'first_name': 'B', 'username': 'some_user'}, 'text': text}})
+
+    def tap(self, data, uid=BUYER):
+        self.sent.clear()
+        return self.dispatch({'callback_query': {'id': 'c', 'data': data, 'from': {'id': uid, 'first_name': 'B', 'username': 'some_user'},
+                                                 'message': {'chat': {'id': uid}, 'message_id': 1}}})
+
+    def share(self, number, owner=BUYER, uid=BUYER):
+        self.sent.clear()
+        return self.dispatch({'message': {'chat': {'id': uid}, 'from': {'id': uid}, 'contact': {'phone_number': number, 'user_id': owner}}})
+
+    def pay(self, txid='FT26222QKMBG', uid=BUYER):
+        """From the phone step to a submitted request; returns the request."""
+        self.share('+251911111111', owner=uid, uid=uid)
+        self.tap('method:cbe', uid)
+        self.say('Abebe K', uid)
+        self.say('https://mbreciept.cbe.com.et/abc_d', uid)
+        self.say(txid, uid)
+        reqs = json.loads(read_file(f.USERS_FILE))['requests'].values()
+        mine = [r for r in reqs if r['userId'] == str(uid)]
+        return max(mine, key=lambda r: r['createdAt']) if mine else None
+
+    def buy(self, package='exit-exam', uid=BUYER, **kw):
+        self.tap('package:' + package, uid)
+        return self.pay(uid=uid, **kw)
+
+    def activate(self, phone, code, **kw):
+        return self.client.post('/api/v1/android/activate', json={'phone': phone, 'code': code}, **kw)
+
+    def code_for(self, req):
+        return f.get_request_by_id(req['requestId'])['voucher']['phrase']
+
+
+class Security(BotTestCase):
+    def test_forged_webhook_cannot_approve(self):
+        req = self.buy()
+        update = {'update_id': 5, 'callback_query': {'id': 'x', 'data': 'approve:' + req['requestId'], 'from': {'id': ADMIN},
+                                                     'message': {'chat': {'id': ADMIN}, 'message_id': 1}}}
+        for headers in ({}, {'X-Telegram-Bot-Api-Secret-Token': 'guess'}):
+            self.assertEqual(self.client.post('/telegram-webhook', json=update, headers=headers).status_code, 403)
+        self.assertEqual(f.get_request_by_id(req['requestId'])['status'], 'pending')
+        good = {'X-Telegram-Bot-Api-Secret-Token': f.webhook_secret()}
+        self.assertEqual(self.client.post('/telegram-webhook', json=update, headers=good).status_code, 200)
+        self.assertEqual(f.get_request_by_id(req['requestId'])['status'], 'delivered')
+
+    def test_diag_is_admin_only(self):
+        self.say('/diag')
+        self.assertFalse(any('ADMIN_CHAT_ID' in t for t in self.texts()))
+        self.say('/diag', ADMIN)
+        self.assertTrue(any('ADMIN_CHAT_ID' in t for t in self.texts()))
+
+    def test_codes_do_not_come_from_the_repository(self):
+        public = set()
+        for root, _, names in os.walk(os.path.join(f.BASE_DIR, 'phrases')):
+            for name in names:
+                public.update(line.strip() for line in read_file(os.path.join(root, name)).splitlines())
+        for package in ('uat_all', 'coc_law', 'exit-exam'):
+            uid = 100 + len(package)
+            req = self.buy(package, uid=uid, txid='FT26222' + package[:3].upper().replace('-', 'X'))
+            self.tap('approve:' + req['requestId'], ADMIN)
+            code = self.code_for(req)
+            self.assertRegex(code, r'^[A-Z2-9]{12}$')
+            self.assertNotIn(code, public)
+
+    def test_purchase_api_hides_the_buyer(self):
+        ref = self.client.post('/api/v1/purchases/create', json={'productId': 'uat', 'phone': '0911111111', 'userId': '9'}).get_json()['purchaseReference']
+        self.assertNotIn('911111111', self.client.get('/api/v1/purchases/' + ref).get_data(as_text=True))
+
+    def test_token_is_not_logged(self):
+        with mock.patch.object(f.requests, 'post', side_effect=f.requests.ConnectionError('/bot1:FAKE/sendMessage failed')), \
+                self.assertLogs(f.logger) as logs:
+            REAL_TG_CALL('sendMessage')
+        self.assertNotIn('1:FAKE', ' '.join(logs.output))
+
+
+class Storage(BotTestCase):
+    def test_damaged_file_is_restored(self):
+        req = self.buy()
+        write_file(f.USERS_FILE, '{"requests": {tru')
+        self.say('/myaccess')
+        self.assertIn(req['requestId'], json.loads(read_file(f.USERS_FILE))['requests'])
+
+    def test_damaged_file_without_backup_is_never_overwritten(self):
+        write_file(f.USERS_FILE, '{"requests": {tru')
+        with self.assertRaises(f.CorruptStoreError):
+            f.set_user_lang(5, 'en')
+        self.assertEqual(read_file(f.USERS_FILE), '{"requests": {tru')
+
+    def test_approving_while_activating_does_not_freeze(self):
+        first = self.buy()
+        self.tap('approve:' + first['requestId'], ADMIN)
+        second = self.buy('uat_all', txid='FT26222SECOND')
+        f.finalize_request(second['requestId'], 'approved', {'id': ADMIN})
+        issue, read = f.issue_voucher, f.read_json
+
+        def slow_issue(*a):
+            time.sleep(0.6)
+            return issue(*a)
+
+        def slow_read(path, default):
+            if path == f.USERS_FILE:
+                time.sleep(0.3)
+            return read(path, default)
+
+        with mock.patch.object(f, 'issue_voucher', slow_issue), mock.patch.object(f, 'read_json', slow_read):
+            threads = [threading.Thread(target=f.assign_voucher, args=(second['requestId'], {'id': ADMIN}), daemon=True),
+                       threading.Thread(target=f.activate_voucher, args=('0911111111', self.code_for(first)), daemon=True)]
+            threads[0].start()
+            time.sleep(0.1)
+            threads[1].start()
+            for t in threads:
+                t.join(6)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertEqual(f.get_request_by_id(second['requestId'])['status'], 'delivered')
+
+    def test_restart_keeps_waiting_messages(self):
+        run_local.clear_webhook()
+        self.assertEqual(self.sent, [('deleteWebhook', {'drop_pending_updates': False})])
+
+
+class Buying(BotTestCase):
+    def buttons(self):
+        markup = [p.get('reply_markup') for m, p in self.sent if p.get('reply_markup')][-1]
+        return [b['callback_data'] for row in markup['inline_keyboard'] for b in row if 'callback_data' in b]
+
+    def test_every_menu_button_leads_somewhere(self):
+        seen, queue, products = set(), ['cat:main', 'cat:other', 'package:coc'], set()
+        while queue:
+            data = queue.pop()
+            if data in seen:
+                continue
+            seen.add(data)
+            self.assertLessEqual(len(data.encode()), 64)
+            self.assertTrue(self.tap(data), data)
+            draft = f._get_draft(BUYER) or {}
+            if draft.get('step') == 'phone':
+                products.add(draft['package'])
+                f._save_draft(BUYER, f._new_draft(BUYER))
+            else:
+                queue.extend(self.buttons())
+        self.assertEqual(len([p for p in products if p.startswith('university_')]), 15 * 4 * 3)
+        self.assertEqual(len([p for p in products if p.startswith('freshman_')]), 6)
+        self.assertEqual(len([p for p in products if p.startswith('coc_')]), 7)
+        self.assertTrue({'euee-prep', 'exit-exam', 'aau_uat', 'uat_aastu_astu', 'uat_all'} <= products)
+
+    def test_full_purchase_and_activation_for_every_format_of_phone(self):
+        for n, phone in enumerate(['0911111111', '911111111', '+251911111111', '251911111111']):
+            req = self.buy(txid='FT26222AAA%d' % n)
+            self.tap('approve:' + req['requestId'], ADMIN)
+            res = self.activate(phone, self.code_for(req).lower())
+            self.assertEqual(res.status_code, 200, res.get_json())
+            f.RATE_LIMIT.clear()
+
+    def test_app_gets_its_own_package_names(self):
+        expected = {'euee-prep': 'euee_natural', 'euee_social': 'euee_social', 'exit-exam': 'exit_exam', 'uat_all': 'aau_uat',
+                    'uat_aastu_astu': 'uat_aastu_astu', 'university_economics_y3_sem2': 'department',
+                    'freshman_social_science_y1_sem1': 'freshman_social_science_y1_sem1'}
+        for n, (product, app_id) in enumerate(expected.items()):
+            f.RATE_LIMIT.clear()
+            req = self.buy(product, txid='FT26222BBB%d' % n)
+            self.tap('approve:' + req['requestId'], ADMIN)
+            body = self.activate('0911111111', self.code_for(req)).get_json()
+            self.assertEqual((body['package']['id'], body['package']['productId']), (app_id, product))
+            again = self.client.get('/api/v1/android/entitlement', headers={'Authorization': 'Bearer ' + body['accessToken']}).get_json()
+            self.assertEqual((again['package']['id'], again['package']['productId']), (app_id, product))
+
+    def test_app_order_link_opens_the_order(self):
+        order = {'reference': 'TH-7F92K', 'productId': 'exit_exam_full', 'category': 'exit_exam', 'plan': 'full_package',
+                 'amount': 1, 'currency': 'ETB', 'language': 'am'}
+        self.assertEqual(self.client.post('/api/v1/android/purchase-request', json=order).get_json(),
+                         {'success': True, 'reference': 'TH-7F92K', 'status': 'pending'})
+        self.assertEqual(self.client.post('/api/v1/android/purchase-request', json=dict(order, productId='uat')).status_code, 409)
+        self.say('/start TH-7F92K')
+        self.assertIn('Exit Exam', self.texts()[0])
+        self.assertIn('300.00 ETB', self.texts()[0])
+        self.assertEqual(f.get_user_lang(BUYER), 'am')
+        self.tap('confirm_ref:TH-7F92K')
+        self.assertIn('Exit Exam', self.texts()[0])
+        req = self.pay()
+        self.assertEqual((req['purchaseReference'], req['packageKey'], req['priceCents']), ('TH-7F92K', 'exit-exam', 30000))
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.activate('0911111111', self.code_for(req))
+        self.assertEqual(f.get_purchase_by_reference('TH-7F92K')['status'], 'redeemed')
+        self.say('/start TH-7F92K')
+        self.assertEqual(self.texts(), [f.get_msg(BUYER, 'already_redeemed_ref')])
+
+    def test_every_product_the_app_sells_is_known(self):
+        for product in ('euee_natural', 'euee_social', 'euee_full', 'aau_uat', 'uat_aastu_astu', 'uat_all', 'aau_uat_full',
+                        'exit_exam', 'exit_exam_full', 'department', 'department_full', 'coc_cs_is',
+                        'freshman_natural_science_y1_full_year', 'university_psir_y5_full_year'):
+            self.assertIsNotNone(f.get_product_config(product), product)
+        self.assertEqual(f.get_product_price('uat_all'), 40000)
+        self.assertIsNone(f.get_product_config('university_nonsense_y9_sem7'))
+
+    def test_unknown_reference_and_small_talk_get_an_answer(self):
+        self.say('/start TH-ZZZZZ')
+        self.assertIn('TH-ZZZZZ', self.texts()[0])
+        self.say('hello')
+        self.assertEqual(self.texts(), [f.get_start_message(BUYER)])
+
+    def test_only_the_buyers_own_shared_phone_counts(self):
+        self.tap('package:exit-exam')
+        self.say('hello')
+        self.assertEqual(f._get_draft(BUYER)['step'], 'phone')
+        self.share('251900000000', owner=999)
+        self.assertEqual(f._get_draft(BUYER)['step'], 'phone')
+        self.assertEqual(self.texts(), [f.get_msg(BUYER, 'not_your_phone')])
+        self.share('+251911111111')
+        self.assertEqual(f._get_draft(BUYER)['phone'], {'number': '251911111111', 'verified': True})
+
+    def test_earlier_buyer_with_typed_phone_can_still_activate(self):
+        req = self.buy()
+        f.mutate_json(f.USERS_FILE, {}, lambda d: d['requests'][req['requestId']].update(phone={'number': 'hello', 'verified': False}))
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.assertEqual(self.activate('0911111111', self.code_for(req)).status_code, 400)
+        self.share('+251911111111')
+        self.assertEqual(self.activate('0911111111', self.code_for(req)).status_code, 200)
+
+    def test_transaction_ids(self):
+        for txid in ('DG12345678', 'DGHAB12345', 'DH1ABC234X', 'dgh12ab34c'):
+            self.assertTrue(f.is_valid_transaction_id('telebirr', txid), txid)
+        for txid in ('hello', 'ABCDEFGHIJ', '1234567890'):
+            self.assertFalse(f.is_valid_transaction_id('telebirr', txid), txid)
+
+    def test_same_payment_cannot_be_used_twice(self):
+        first = self.buy()
+        rival = self.buy(uid=OTHER, txid='ft26222qkmbg')
+        self.assertIn('WARNING', self.texts(ADMIN)[0])
+        self.tap('approve:' + first['requestId'], ADMIN)
+        self.tap('approve:' + rival['requestId'], ADMIN)
+        self.assertEqual(f.get_request_by_id(rival['requestId'])['status'], 'pending')
+        self.assertIsNone(self.buy(uid=99))
+        self.assertEqual(self.texts(), [f.get_msg(99, 'duplicate_txid')])
+
+    def test_channel_check(self):
+        req = self.buy()
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.member_reply = {'ok': True, 'result': {'status': 'left'}}
+        self.assertTrue(self.tap('claim_voucher:' + req['requestId']))
+        self.assertTrue([p for m, p in self.sent if m == 'answerCallbackQuery'][0]['show_alert'])
+        self.assertFalse(self.texts())
+        self.member_reply = {'ok': False, 'description': 'Bad Request: member list is inaccessible'}
+        self.tap('claim_voucher:' + req['requestId'])
+        self.assertTrue(self.texts(ADMIN))
+        self.member_reply = {'ok': True, 'result': {'status': 'member'}}
+        self.tap('claim_voucher:' + req['requestId'])
+        self.assertIn(self.code_for(req), self.texts()[0])
+
+    def test_mini_app_login(self):
+        fields = {'auth_date': str(int(time.time())), 'query_id': 'q', 'user': json.dumps({'id': 77, 'first_name': 'አበበ & B'})}
+        key = hmac.new(b'WebAppData', b'1:FAKE', hashlib.sha256).digest()
+        fields['hash'] = hmac.new(key, '\n'.join('%s=%s' % (k, fields[k]) for k in sorted(fields)).encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(f.verify_init_data(urlencode(fields))['id'], 77)
+        self.assertIsNone(f.verify_init_data(urlencode(dict(fields, user='{"id": 1}'))))
+
+    def test_language_is_remembered_and_messages_are_complete(self):
+        self.tap('lang:am')
+        self.say('/myaccess')
+        self.assertEqual(f.get_user_lang(BUYER), 'am')
+        for lang, messages in f.MESSAGES.items():
+            for key, text in messages.items():
+                self.assertEqual(text.count('%s'), f.MESSAGES['en'][key].count('%s'), (lang, key))
+
+
+class Admin(BotTestCase):
+    def test_added_vouchers_are_used_first(self):
+        self.say('/addvouchers exit-exam AAA BBB AAA', ADMIN)
+        self.assertIn('Added 2', self.texts()[0])
+        codes = []
+        for n in range(3):
+            req = self.buy(txid='FT26222CCC%d' % n)
+            self.tap('approve:' + req['requestId'], ADMIN)
+            codes.append(self.code_for(req))
+        self.assertEqual(codes[:2], ['AAA', 'BBB'])
+        self.assertEqual(len(codes[2]), 12)
+
+    def test_price_change_is_what_buyers_pay(self):
+        for product in ('exit-exam', 'freshman_natural_science_y1_sem1'):
+            self.say('/editprice %s 450' % product, ADMIN)
+        self.assertEqual(self.buy()['priceCents'], 45000)
+        self.tap('freshman:nat')
+        self.assertIn('450.00', json.dumps(self.sent))
+        self.say('/editprice exit-exam -5', ADMIN)
+        self.assertEqual(f.get_product_price('exit-exam'), 45000)
+
+    def test_price_change_works_with_packages_json(self):
+        with mock.patch.dict(os.environ, PACKAGES_JSON=json.dumps([{'key': 'uat', 'label': 'UAT', 'priceCents': 30000}])):
+            self.say('/editprice uat 999', ADMIN)
+            self.assertEqual([p['priceCents'] for p in f.load_packages()], [99900])
+
+    def test_added_package_can_be_bought_and_survives_deletion(self):
+        self.say('/addpackage custom | My_Pack | 100', ADMIN)
+        req = self.buy('custom')
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.say('/deletepackage custom', ADMIN)
+        self.assertEqual(self.activate('0911111111', self.code_for(req)).status_code, 200)
+
+    def test_alert_is_escaped_and_falls_back_to_plain_text(self):
+        self.buy()
+        self.assertIn('some\\_user', self.texts(ADMIN)[0])
+        replies = iter([{'ok': False, 'description': "Bad Request: can't parse entities"}, {'ok': True}])
+        with mock.patch.object(f, 'tg_call', lambda m, **k: self.sent.append((m, k['json'])) or next(replies)):
+            f.send_message(ADMIN, 'a_b', parse_mode='Markdown')
+        self.assertNotIn('parse_mode', self.sent[-1][1])
+
+    def test_decisions_are_final_and_missed_alerts_can_be_reopened(self):
+        req = self.buy()
+        self.say('/pending', ADMIN)
+        self.assertTrue(any(req['requestId'] in t for t in self.texts(ADMIN)))
+        self.tap('approve:' + req['requestId'], ADMIN)
+        code = self.code_for(req)
+        self.tap('reject:' + req['requestId'], ADMIN)
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.assertEqual((f.get_request_by_id(req['requestId'])['status'], self.code_for(req)), ('delivered', code))
+
+    def test_export_counts_what_was_paid(self):
+        req = self.buy()
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.say('/editprice exit-exam 999', ADMIN)
+        from openpyxl import load_workbook
+        requests = list(json.loads(read_file(f.USERS_FILE))['requests'].values())
+        paths = f.write_exports({'exit-exam': requests})
+        book = load_workbook(paths[-1])
+        self.assertEqual([c.value for c in book['Summary'][2]], ['Exit Exam', 1, 1, 0, 0])
+        self.assertEqual([c.value for c in book['Total Sales'][3]][-1], 300)
+
+
+class Api(BotTestCase):
+    def test_shared_network_is_not_blocked_but_guessing_is(self):
+        for n in range(20):
+            self.assertEqual(self.activate('09111111%02d' % n, 'CODE%d' % n).status_code, 400)
+        statuses = [self.activate('0922222222', 'X%d' % n, headers={'X-Forwarded-For': '9.9.9.%d, 1.1.1.1' % n}).status_code for n in range(6)]
+        self.assertEqual(statuses[-1], 429)
+
+
+REAL_TG_CALL = f.tg_call
+
+if __name__ == '__main__':
+    unittest.main()

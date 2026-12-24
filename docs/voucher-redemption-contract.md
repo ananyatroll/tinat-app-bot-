@@ -205,21 +205,24 @@ Success (`200`):
   "success": true,
   "accessToken": "opaque-app-token",
   "package": {
-    "id": "biology",
-    "name": "Biology"
+    "id": "department",
+    "productId": "university_economics_y3_sem2",
+    "name": "University Economics - Year 3 Semester 2"
   }
 }
 ```
 
+`package.id` is the app's own package name, which released app versions compare literally. `package.productId` is exactly what was bought; prefer it.
+
 The backend trusts only its own records. It verifies, in order, inside one serialized write lock on `data/vouchers.json`:
 
-1. The phone number is normalized (digits only) and plausible.
+1. The phone number is normalized (`09...`, `9...` and `+2519...` are the same number) and plausible.
 2. A voucher with that `code` exists.
 3. The voucher is `ASSIGNED` (not `UNUSED`, not `REDEEMED`, not `REVOKED`).
 4. The voucher's stored owner phone matches the submitted phone.
 5. The phone was Telegram-verified (`phone.verified: true` on the backing purchase request; `phoneVerified` on the voucher is the assignment-time record). A manually typed number never qualifies.
 6. The backing purchase was approved (`request.status` is `approved` or `delivered`).
-7. The package still exists in `PACKAGES`.
+A package the admin later deletes still activates for people who bought it.
 
 Only then is the voucher marked `REDEEMED` atomically, an entitlement recorded in `data/entitlements.json`, and an app `accessToken` issued. The app never supplies Telegram ID, username, package, payment, or entitlement state.
 
@@ -234,11 +237,11 @@ Success (`200`):
 ```json
 {
   "success": true,
-  "package": { "id": "biology", "name": "Biology" },
+  "package": { "id": "exit_exam", "productId": "exit-exam", "name": "Exit Exam" },
   "entitlement": {
     "entitlementId": "...",
-    "packageKey": "biology",
-    "packageLabel": "Biology",
+    "packageKey": "exit-exam",
+    "packageLabel": "Exit Exam",
     "activatedAt": "2026-08-11T00:00:00.000Z"
   }
 }
@@ -271,3 +274,13 @@ The app stores the `accessToken` in Android secure storage (Keystore) and uses i
 - Rate limiting reuses the existing in-memory limiter (`REDEEM_RATE_LIMIT_*`, overridable via `ANDROID_RATE_LIMIT_MAX` / `ANDROID_RATE_LIMIT_WINDOW_MS`) with separate buckets for phone, code, and client IP.
 - Admin revocation (Telegram): `/revokeaccess <token>` invalidates one token; `/revokeentitlement <entitlementId>` revokes an entitlement (all its tokens stop opening the package).
 - Privacy: activation attempts are logged with masked phone (`****0000`) and code length only; responses never leak other users' phones, Telegram IDs, payments, or unused codes.
+
+### Register an order: `POST /api/v1/android/purchase-request`
+
+```json
+{ "reference": "TH-7F92K", "productId": "uat_all", "language": "am" }
+```
+
+Success (`200`): `{ "success": true, "reference": "TH-7F92K", "status": "pending" }`
+
+The app then opens `https://t.me/<bot>?start=TH-7F92K`. The price always comes from the server. Errors: `BAD_REQUEST` and `INVALID_PRODUCT_ID` (400), `REFERENCE_TAKEN` (409), `RATE_LIMITED` (429).

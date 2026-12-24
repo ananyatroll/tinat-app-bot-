@@ -6,14 +6,16 @@ This bot collects a user's selected package, verified phone number, name, and pa
 
 - Shows an intro and package chooser from `/start`
 - Never requires a Telegram username — the Telegram numeric user ID is the primary identity
-- Collects the phone number via Telegram's official contact-sharing button (typed numbers are marked unverified)
+- Collects the phone number via Telegram's official contact-sharing button (a typed number or someone else's contact is refused)
 - Validates the payment method (CBE / Telebirr), receipt link, and transaction ID before submitting
 - Sends an approval request to the admin with Approve / Reject buttons
-- Approving a payment immediately reserves one unused voucher from the correct package pool and sends the phrase to the buyer in chat
+- Approving a payment immediately creates a voucher for the buyer, who collects it after joining the channel
+- Warns the admin when a transaction ID was already used, and refuses to approve the same payment twice
+- Orders started in the Android app open here through `t.me/<bot>?start=TH-XXXXX`
 - Rejected payments are marked rejected and never issue a voucher
 - Support can still assign a voucher to already-approved purchases that missed one (`/pending` or the Assign buttons)
 - Exports approved purchases to an `.xlsx` file (one sheet per package) with phone number, voucher code, voucher status, assigned time, and redeemed time
-- Includes the existing local redemption API (`redeem-server.js`) that the Tinat Mini App calls to redeem vouchers once, using Telegram Mini App authentication
+- Serves the redemption and activation API for the app (see [docs/voucher-redemption-contract.md](docs/voucher-redemption-contract.md))
 
 ## Flow
 
@@ -23,8 +25,8 @@ This bot collects a user's selected package, verified phone number, name, and pa
 4. The purchase (Telegram user ID, phone, username if present, package, payment details) is sent to the admin.
 5. Admin verifies the payment and presses Approve or Reject.
 6. Rejected → the payment is marked rejected, no voucher is issued.
-7. Approved → the bot immediately takes one unused code from that package's pool, records ownership, and sends the voucher phrase to the buyer in chat.
-8. The user opens the study app (a Telegram Mini App), which sends `initData` + the voucher code to `redeem-server.js`.
+7. Approved → the bot creates a random one-time code, records who owns it, and tells the buyer to join the channel to collect it. The bot must be an administrator of that channel to check membership.
+8. The user opens the study app (a Telegram Mini App), which sends `initData` + the voucher code to this bot's API.
 9. The server verifies the Telegram identity, ownership, payment approval, and voucher state, atomically marks the voucher `REDEEMED`, stores the entitlement, and unlocks the package.
 
 ## Setup (run locally)
@@ -68,17 +70,15 @@ Notes:
   polling won't hit a 409 conflict.
 - `wsgi.py` still exists for PythonAnywhere reference but no longer registers
   the webhook.
-- A Node.js implementation (`bot.js` / `redeem-server.js`) also exists and can
-  be run with `npm start` / `npm run redeem-api`, but the Flask version is the
-  maintained one.
+- **Do not run `bot.js` or `redeem-server.js`.** They are the old Node.js
+  version and do not have the security fixes made in `flask_app.py`.
 
 ## Environment variables
 
 - `BOT_TOKEN`: your Telegram bot token from BotFather
 - `ADMIN_CHAT_ID`: your Telegram numeric user ID or group chat ID that should receive approval requests
 - `SUPPORT_CHAT_ID`: Telegram numeric user ID of the support operator who assigns vouchers. Leave empty to let the admin act as support too. The support account must press `/start` on the bot first.
-- `PACKAGES_JSON`: JSON array that defines the packages shown to users and which phrase pool each one uses
-- `PHRASES_DIR`: folder that contains text files with one secret phrase per line, named after each package pool
+- `PACKAGES_JSON`: optional starting package list. Once a price or package is changed in Telegram, the saved list is used instead
 - `VOUCHERS_FILE`: optional JSON file for voucher assignments, defaults to `data/vouchers.json`
 - `USERS_FILE`: optional JSON file for purchases and user identity, defaults to `data/users.json`
 - `ENTITLEMENTS_FILE`: optional JSON file for entitlements created on redemption, defaults to `data/entitlements.json`
@@ -105,7 +105,11 @@ Example `PACKAGES_JSON`:
 
 ## Notes
 
-- Put one phrase per line in `phrases/<phrasePool>.txt`.
-- The Excel report is for admin/support reporting only — it is never used as an authentication database.
+- Voucher codes are created at random when a payment is approved. To hand out
+  your own codes instead, send `/addvouchers <package> CODE1 CODE2 ...` to the
+  bot; those are used first.
+- The lists in `phrases/` are no longer used, because anyone who has seen this
+  repository knows them. Never put codes in the repository.
+- Run the tests with `python -m unittest test_architecture test_fixes`.
 - See [docs/voucher-redemption-contract.md](docs/voucher-redemption-contract.md) for the redemption API contract and voucher lifecycle.
-- To test redemption locally, POST to `http://127.0.0.1:8787/api/v1/vouchers/redeem` with a valid Telegram Mini App `initData` and a voucher code.
+- To test redemption locally, POST to `http://127.0.0.1:5000/api/v1/vouchers/redeem` with a valid Telegram Mini App `initData` and a voucher code.

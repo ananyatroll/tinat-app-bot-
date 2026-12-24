@@ -6,3 +6,4 @@ exports/
 __pycache__/
 *.pyc
 *.lock
+backups/

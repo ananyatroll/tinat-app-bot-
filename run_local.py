@@ -86,9 +86,10 @@ def touch_poll_lock():
 
 def clear_webhook():
     flask_app.logger.info('Clearing any Telegram webhook before polling ...')
-    result = flask_app.tg_call('deleteWebhook', data={'drop_pending_updates': True})
+    # Keep what buyers sent while the bot was down; repeats are skipped by update_id.
+    result = flask_app.tg_call('deleteWebhook', data={'drop_pending_updates': False})
     if result and result.get('ok'):
-        flask_app.logger.info('Webhook cleared (drop_pending_updates=True).')
+        flask_app.logger.info('Webhook cleared; waiting messages were kept.')
     else:
         flask_app.logger.warning('deleteWebhook did not report ok; continuing anyway.')
 
@@ -131,17 +132,20 @@ def get_updates(offset, timeout=POLL_TIMEOUT_SECONDS):
 
 def process_update(update):
     update_id = update.get('update_id')
-    if flask_app.record_update(update_id):
-        flask_app.logger.info('Skipped duplicate update %s', update_id)
-        return
-
     try:
+        if flask_app.record_update(update_id):
+            flask_app.logger.info('Skipped duplicate update %s', update_id)
+            return
         if (flask_app.handle_callback(update)
                 or flask_app.handle_message(update)
                 or flask_app.handle_contact(update)):
             flask_app.logger.info('Processed update %s', update_id)
         else:
             flask_app.logger.info('Unhandled update %s', update_id)
+    except flask_app.CorruptStoreError as exc:
+        # Stop rather than take payments that cannot be recorded.
+        flask_app.send_message(flask_app.ADMIN_CHAT_ID, '🛑 The bot has stopped: %s' % exc)
+        raise SystemExit(1)
     except Exception:
         flask_app.logger.exception('Error processing update %s', update_id)
 
@@ -166,7 +170,7 @@ def poll_forever():
                 flask_app.logger.warning(
                     'A webhook is still set for this bot. Remove it with:\n'
                     '  python -c "import flask_app as f; '
-                    'f.tg_call(\'deleteWebhook\', data={\'drop_pending_updates\': True})"')
+                    'f.tg_call(\'deleteWebhook\', data={\'drop_pending_updates\': False})"')
             time.sleep(RETRY_DELAY_SECONDS)
             continue
 
@@ -181,6 +185,8 @@ def poll_forever():
 def main():
     lock_path = acquire_poll_lock()
     log_storage_paths()
+    for path in (flask_app.USERS_FILE, flask_app.VOUCHERS_FILE):
+        flask_app.read_json(path, {})
 
     host = flask_app.os.environ.get('HOST', '0.0.0.0')
     port = int(flask_app.os.environ.get('PORT', '5000'))

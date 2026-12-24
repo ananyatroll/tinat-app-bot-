@@ -1,16 +1,13 @@
-"""
-Scheduled backup for the Tinat bot data stores.
+"""Back up the bot's data stores.
 
-Run on PythonAnywhere as a scheduled task (Tasks tab, Bash):
-    python ~/tinat-bot/scripts/backup.py
+    python scripts/backup.py
 
-Produces ~/tinat-bot/backups/tinat_<name>_<timestamp>.zip for the
-data/ and exports/ folders. Keeps the newest BACKUP_KEEP backups
-(default 14) and removes older ones. Safe to run while the bot is live:
-JSON stores are written atomically (tmp file + os.replace), so a backup
-captures a consistent snapshot.
+Writes backups/tinat_<name>_<timestamp>.zip for the data and exports folders
+and keeps the newest BACKUP_KEEP of each (default 14). Safe while the bot is
+live: every store is replaced in one step, so a copy is never half-written.
 
-Optional env: BACKUP_KEEP (int, default 14)
+Reads DATA_DIR and EXPORTS_DIR like the bot does. BACKUP_DIR sets where the
+zips go; copy them off the server too, or losing it loses the backups.
 """
 
 import glob
@@ -19,42 +16,40 @@ import shutil
 import sys
 import time
 
-BASE_DIR = os.path.expanduser('~/tinat-bot')
-DATA_DIR = os.path.join(BASE_DIR, 'data')
-EXPORTS_DIR = os.path.join(BASE_DIR, 'exports')
-BACKUP_DIR = os.path.join(BASE_DIR, 'backups')
-BACKUP_KEEP = int(os.environ.get('BACKUP_KEEP', '14'))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def folder(variable, default):
+    path = os.environ.get(variable) or default
+    return path if os.path.isabs(path) else os.path.join(BASE_DIR, path)
+
+
+DATA_DIR = folder('DATA_DIR', 'data')
+EXPORTS_DIR = folder('EXPORTS_DIR', 'exports')
+BACKUP_DIR = folder('BACKUP_DIR', 'backups')
+BACKUP_KEEP = max(1, int(os.environ.get('BACKUP_KEEP', '14')))
 
 
 def backup_dir(name, source_dir):
     if not os.path.isdir(source_dir):
         print('skip %s: %s not found' % (name, source_dir))
-        return None
+        return
     os.makedirs(BACKUP_DIR, exist_ok=True)
     timestamp = time.strftime('%Y%m%d_%H%M%S')
-    base = os.path.join(BACKUP_DIR, 'tinat_%s_%s' % (name, timestamp))
-    path = shutil.make_archive(base, 'zip', source_dir)
+    path = shutil.make_archive(os.path.join(BACKUP_DIR, 'tinat_%s_%s' % (name, timestamp)), 'zip', source_dir)
     print('backed up %s -> %s' % (name, path))
-    return path
-
-
-def prune():
-    files = sorted(glob.glob(os.path.join(BACKUP_DIR, 'tinat_*.zip')))
-    for old in files[:-BACKUP_KEEP] if len(files) > BACKUP_KEEP else []:
+    for old in sorted(glob.glob(os.path.join(BACKUP_DIR, 'tinat_%s_*.zip' % name)))[:-BACKUP_KEEP]:
         os.remove(old)
         print('removed old backup %s' % old)
 
 
 def main():
+    if not os.path.isdir(DATA_DIR):
+        sys.exit('Backup FAILED: %s not found' % DATA_DIR)
     backup_dir('data', DATA_DIR)
     backup_dir('exports', EXPORTS_DIR)
-    prune()
     print('Backup done.')
 
 
 if __name__ == '__main__':
-    try:
-        main()
-    except Exception as exc:  # keep scheduled-task output visible
-        print('Backup FAILED:', exc)
-        sys.exit(1)
+    main()

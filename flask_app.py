@@ -31,10 +31,12 @@ import logging
 import os
 import re
 import secrets
+import shutil
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from urllib.parse import unquote
+from urllib.parse import parse_qsl
 
 import requests
 from flask import Flask, jsonify, request
@@ -83,7 +85,6 @@ TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN') or os.environ.get('BOT
 ADMIN_CHAT_ID = os.environ.get('ADMIN_CHAT_ID', '')
 SUPPORT_CHAT_ID = os.environ.get('SUPPORT_CHAT_ID') or ADMIN_CHAT_ID or ''
 DATA_DIR = _abs_path(os.environ.get('DATA_DIR'), os.path.join(BASE_DIR, 'data'))
-PHRASES_DIR = _abs_path(os.environ.get('PHRASES_DIR'), os.path.join(BASE_DIR, 'phrases'))
 EXPORTS_DIR = _abs_path(os.environ.get('EXPORTS_DIR'), os.path.join(BASE_DIR, 'exports'))
 USERS_FILE = _abs_path(os.environ.get('USERS_FILE'), os.path.join(DATA_DIR, 'users.json'))
 VOUCHERS_FILE = _abs_path(os.environ.get('VOUCHERS_FILE'), os.path.join(DATA_DIR, 'vouchers.json'))
@@ -101,6 +102,8 @@ AUTH_TOKENS_FILE = _abs_path(os.environ.get('AUTH_TOKENS_FILE'), os.path.join(DA
 ACCESS_TOKENS_FILE = _abs_path(os.environ.get('ACCESS_TOKENS_FILE'), os.path.join(DATA_DIR, 'access_tokens.json'))
 ACCESS_TOKEN_TTL_SECONDS = int(os.environ.get('ACCESS_TOKEN_TTL_SECONDS', str(365 * 24 * 60 * 60)))
 ANDROID_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_RATE_LIMIT_MAX', str(REDEEM_RATE_LIMIT_MAX)))
+# Many students share one mobile-network IP, so this limit is much looser than the per-phone one.
+ANDROID_IP_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_IP_RATE_LIMIT_MAX', '60'))
 ANDROID_RATE_LIMIT_WINDOW_MS = int(os.environ.get('ANDROID_RATE_LIMIT_WINDOW_MS', str(REDEEM_RATE_LIMIT_WINDOW_MS)))
 
 logging.basicConfig(
@@ -174,96 +177,6 @@ for _storage_label, _storage_path in (
 
 
 # ---------------------------------------------------------------------------
-# Packages
-# ---------------------------------------------------------------------------
-
-DEFAULT_PACKAGES = [
-    {'key': 'euee-prep', 'label': 'EUEE Prep', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'euee-prep'},
-    {'key': 'freshman', 'label': 'Freshman', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'freshman'},
-    {'key': 'uat', 'label': 'UAT', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'uat'},
-    {'key': 'university-department', 'label': 'University Department', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'university-department'},
-    {'key': 'coc', 'label': '📋 COC Exam Preparation', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'exit-exam'},
-    {'key': 'exit-exam', 'label': 'Exit Exam', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'exit-exam'},
-]
-
-
-def load_packages():
-    raw = os.environ.get('PACKAGES_JSON')
-    if not raw:
-        return copy.deepcopy(DEFAULT_PACKAGES)
-
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        raise ValueError('PACKAGES_JSON must be valid JSON')
-
-    if not isinstance(parsed, list) or not parsed:
-        raise ValueError('PACKAGES_JSON must contain at least one package')
-
-    packages = []
-    for index, item in enumerate(parsed):
-        key = str(item.get('key') or item.get('id') or 'package_%d' % (index + 1)).strip()
-        label = str(item.get('label') or item.get('name') or 'Package %d' % (index + 1)).strip()
-        try:
-            price = int(float(item.get('priceCents', item.get('price_cents', 0))))
-        except (TypeError, ValueError):
-            price = 0
-        currency = str(item.get('currency') or os.environ.get('CURRENCY', 'USD')).upper()
-        pool = str(item.get('phrasePool') or item.get('pool') or item.get('key') or item.get('id') or key).strip()
-        if key and label and price > 0:
-            packages.append({
-                'key': key,
-                'label': label,
-                'priceCents': price,
-                'currency': currency,
-                'phrasePool': pool,
-            })
-    return packages
-
-
-PACKAGES = load_packages()
-
-
-def get_package_by_key(package_key):
-    for pkg in PACKAGES:
-        if pkg['key'] == package_key:
-            return pkg
-    return None
-
-
-def format_money(cents, currency='USD'):
-    return '%.2f %s' % (cents / 100, currency)
-
-
-def build_package_keyboard():
-    rows = [[
-        {'text': '%s - %s' % (pkg['label'], format_money(pkg['priceCents'], pkg['currency'])),
-         'callback_data': 'package:%s' % pkg['key']}
-    ] for pkg in PACKAGES]
-    return {'inline_keyboard': rows}
-
-
-def get_start_message():
-    lines = [
-        'Welcome to Tinat.',
-        'Pick a package below, then I will ask you to share your phone number, payment method, name, transaction link, and transaction ID.',
-        '',
-    ]
-    lines += ['%s - %s' % (pkg['label'], format_money(pkg['priceCents'], pkg['currency'])) for pkg in PACKAGES]
-    lines += ['', 'After approval, our support team sends you one secret phrase for your selected package.']
-    return '\n'.join(lines)
-
-
-def get_package_selection_message():
-    lines = [
-        'Choose your package first:',
-    ]
-    lines += ['%s - %s' % (pkg['label'], format_money(pkg['priceCents'], pkg['currency'])) for pkg in PACKAGES]
-    lines += ['', 'I will then ask you to share your phone number, payment method, name, transaction link, and transaction ID.']
-    return '\n'.join(lines)
-
-
-# ---------------------------------------------------------------------------
 # Payment methods
 # ---------------------------------------------------------------------------
 
@@ -279,7 +192,7 @@ PAYMENT_LINK_PATTERNS = {
 
 PAYMENT_ID_PATTERNS = {
     'cbe': re.compile(r'^FT\d{4,}[A-Z0-9]{3,}$', re.IGNORECASE),
-    'telebirr': re.compile(r'^[A-Z]{3}\d{1,}[A-Z0-9]{2,}$', re.IGNORECASE),
+    'telebirr': re.compile(r'^(?=.*\d)[A-Z]{2}[A-Z0-9]{6,14}$', re.IGNORECASE),
 }
 
 
@@ -305,7 +218,7 @@ def id_format_hint(method_key):
     if method_key == 'cbe':
         return 'starts with FT, e.g. FT26222QKMBG'
     if method_key == 'telebirr':
-        return 'letters and digits, e.g. DG*********, DH********'
+        return '10 letters and digits, e.g. DG12AB34CD'
     return 'your transaction ID'
 
 
@@ -321,14 +234,6 @@ def build_payment_method_keyboard():
         {'text': method['label'], 'callback_data': 'method:%s' % method['key']}
     ] for method in PAYMENT_METHODS]
     return {'inline_keyboard': rows}
-
-
-def build_phone_share_keyboard():
-    return {
-        'keyboard': [[{'text': 'Share Phone Number', 'request_contact': True}]],
-        'resize_keyboard': True,
-        'one_time_keyboard': True,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -351,8 +256,19 @@ def is_plausible_phone(value):
 
 
 def normalize_phone(value):
-    """Canonical phone form: digits only (no +, spaces, dashes)."""
-    return re.sub(r'\D', '', str(value or ''))
+    """Canonical phone form: digits only, Ethiopian numbers as 251XXXXXXXXX.
+
+    09..., 9..., +2519... and 002519... all become 2519..."""
+    digits = re.sub(r'\D', '', str(value or ''))
+    if digits.startswith('00'):
+        digits = digits[2:]
+    if len(digits) == 13 and digits.startswith('2510'):
+        return '251' + digits[4:]
+    if len(digits) == 10 and digits[:2] in ('09', '07'):
+        return '251' + digits[1:]
+    if len(digits) == 9 and digits[0] in '97':
+        return '251' + digits
+    return digits
 
 
 def mask_phone(value):
@@ -439,41 +355,80 @@ def default_entitlements():
     return {'entitlements': {}}
 
 
+class CorruptStoreError(RuntimeError):
+    """A data file is damaged and no usable backup exists."""
+
+
+def _load_store(path, default):
+    """Load a JSON store. Call with the file lock held.
+
+    Only a file that does not exist starts empty. A damaged file is set aside
+    and replaced by the last good copy (.bak); without one the bot refuses to
+    continue, because writing an empty store would erase every sale."""
+    try:
+        with open(path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return data
+        reason = 'not a JSON object'
+    except FileNotFoundError:
+        return copy.deepcopy(default)
+    except ValueError as exc:
+        reason = str(exc)
+
+    try:
+        with open(path + '.bak', 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        logger.critical('%s is damaged (%s) and has no usable backup', path, reason)
+        raise CorruptStoreError('%s is damaged and has no usable backup' % path)
+
+    damaged = '%s.damaged-%d' % (path, int(time.time()))
+    os.replace(path, damaged)
+    shutil.copyfile(path + '.bak', path)
+    logger.critical('%s was damaged (%s). Restored the last good copy; damaged file kept as %s',
+                    path, reason, damaged)
+    return data
+
+
 def read_json(path, default):
     with file_locked(path):
+        return _load_store(path, default)
+
+
+def _replace_file(source, target):
+    # os.replace can transiently fail on Windows when the destination is
+    # still open (AV or OneDrive sync); retry briefly instead of crashing.
+    deadline = time.time() + 10
+    while True:
         try:
-            with open(path, 'r', encoding='utf-8') as fh:
-                return json.load(fh)
-        except (OSError, ValueError):
-            return copy.deepcopy(default)
+            os.replace(source, target)
+            return
+        except OSError:
+            if time.time() > deadline:
+                raise
+            time.sleep(0.05)
 
 
 def mutate_json(path, default, fn):
     """Atomically read -> mutate -> write a JSON file under a file lock.
 
-    fn(data) may return anything; it is returned unchanged."""
+    fn(data) may return anything; it is returned unchanged. Lock order when
+    nesting: USERS_FILE first, then any other store, never the reverse."""
     with file_locked(path):
-        try:
-            with open(path, 'r', encoding='utf-8') as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            data = copy.deepcopy(default)
+        data = _load_store(path, default)
         result = fn(data)
         os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
         tmp_path = path + '.tmp'
         with open(tmp_path, 'w', encoding='utf-8') as fh:
             json.dump(data, fh, indent=2, ensure_ascii=False)
-        # os.replace can transiently fail on Windows when the destination is
-        # still open (AV or OneDrive sync); retry briefly instead of crashing.
-        deadline = time.time() + 10
-        while True:
-            try:
-                os.replace(tmp_path, path)
-                break
-            except OSError:
-                if time.time() > deadline:
-                    raise
-                time.sleep(0.05)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace_file(tmp_path, path)
+        shutil.copyfile(path, path + '.bak.tmp')
+        _replace_file(path + '.bak.tmp', path + '.bak')
         return result
 
 
@@ -507,7 +462,12 @@ def record_update(update_id):
 
         return False
 
-    return mutate_json(PROCESSED_UPDATES_FILE, {}, _record)
+    try:
+        return mutate_json(PROCESSED_UPDATES_FILE, {}, _record)
+    except CorruptStoreError:
+        # Only a list of seen update ids, so starting it again loses nothing.
+        os.remove(PROCESSED_UPDATES_FILE)
+        return mutate_json(PROCESSED_UPDATES_FILE, {}, _record)
 
 
 # ---------------------------------------------------------------------------
@@ -526,8 +486,22 @@ def tg_call(method, timeout=30, **kwargs):
             logger.warning('Telegram %s error: %s', method, payload)
         return payload
     except requests.RequestException as exc:
-        logger.warning('Telegram %s network error: %s', method, exc)
+        # The exception text contains the request URL, which includes the token.
+        logger.warning('Telegram %s network error: %s', method,
+                       str(exc).replace(TELEGRAM_BOT_TOKEN, '<token>'))
         return None
+    except ValueError:
+        logger.warning('Telegram %s returned an unreadable response', method)
+        return None
+
+
+def _tg_text_call(method, params):
+    """Send text; if Telegram rejects its formatting, resend it as plain text."""
+    result = tg_call(method, json=params)
+    description = str((result or {}).get('description') or '')
+    if params.get('parse_mode') and "can't parse entities" in description:
+        result = tg_call(method, json={k: v for k, v in params.items() if k != 'parse_mode'})
+    return result
 
 
 def send_message(chat_id, text, reply_markup=None, parse_mode=None):
@@ -536,11 +510,11 @@ def send_message(chat_id, text, reply_markup=None, parse_mode=None):
         params['reply_markup'] = reply_markup
     if parse_mode:
         params['parse_mode'] = parse_mode
-    return tg_call('sendMessage', json=params)
+    return _tg_text_call('sendMessage', params)
 
 
-def answer_callback_query(callback_query_id, text=None):
-    params = {'callback_query_id': callback_query_id}
+def answer_callback_query(callback_query_id, text=None, show_alert=False):
+    params = {'callback_query_id': callback_query_id, 'show_alert': show_alert}
     if text:
         params['text'] = text
     return tg_call('answerCallbackQuery', json=params)
@@ -570,7 +544,7 @@ def edit_message_text(chat_id, message_id, text, reply_markup=None, parse_mode=N
         params['reply_markup'] = reply_markup
     if parse_mode:
         params['parse_mode'] = parse_mode
-    return tg_call('editMessageText', json=params)
+    return _tg_text_call('editMessageText', params)
 
 
 def send_document(chat_id, file_path, caption=None):
@@ -732,6 +706,51 @@ CANONICAL_PRODUCTS = {
         'entitlements': ['uat'],
         'phrasePool': 'uat',
     },
+    'euee_natural': {
+        'id': 'euee_natural',
+        'category': 'euee',
+        'label': 'EUEE Prep - Natural Science',
+        'priceCents': 30000,
+        'currency': 'ETB',
+        'entitlements': ['euee_natural'],
+        'phrasePool': 'euee-prep',
+    },
+    'euee_social': {
+        'id': 'euee_social',
+        'category': 'euee',
+        'label': 'EUEE Prep - Social Science',
+        'priceCents': 30000,
+        'currency': 'ETB',
+        'entitlements': ['euee_social'],
+        'phrasePool': 'euee-prep',
+    },
+    'aau_uat': {
+        'id': 'aau_uat',
+        'category': 'uat',
+        'label': 'AAU UAT',
+        'priceCents': 30000,
+        'currency': 'ETB',
+        'entitlements': ['aau_uat'],
+        'phrasePool': 'uat',
+    },
+    'uat_aastu_astu': {
+        'id': 'uat_aastu_astu',
+        'category': 'uat',
+        'label': 'AASTU & ASTU UAT',
+        'priceCents': 30000,
+        'currency': 'ETB',
+        'entitlements': ['uat_aastu_astu'],
+        'phrasePool': 'uat',
+    },
+    'uat_all': {
+        'id': 'uat_all',
+        'category': 'uat',
+        'label': 'All UAT (AAU + AASTU & ASTU)',
+        'priceCents': 40000,
+        'currency': 'ETB',
+        'entitlements': ['aau_uat', 'uat_aastu_astu'],
+        'phrasePool': 'uat',
+    },
     'exit-exam': {
         'id': 'exit-exam',
         'category': 'university',
@@ -823,48 +842,114 @@ PACKAGES_FILE = _abs_path(os.environ.get('PACKAGES_FILE'), os.path.join(DATA_DIR
 def default_purchases_store():
     return {'purchases': {}}
 
-def get_product_config(product_id):
-    if not product_id:
-        return None
-    product_id = str(product_id).strip()
+# Product ids the Android app uses for packages that have another key here.
+PRODUCT_ALIASES = {
+    'euee': 'euee-prep',
+    'euee_prep': 'euee-prep',
+    'euee_full': 'euee-prep',
+    'aau_uat_full': 'aau_uat',
+    'uat_aastu_astu_full': 'uat_aastu_astu',
+    'uat_all_full': 'uat_all',
+    'exit_exam': 'exit-exam',
+    'exit_exam_full': 'exit-exam',
+    'department': 'university-department',
+    'department_full': 'university-department',
+}
+
+UNIVERSITY_DEPARTMENTS = [
+    ('📊 Accounting & Finance', 'accounting_finance'),
+    ('📈 Economics', 'economics'),
+    ('👔 Management', 'management'),
+    ('📢 Marketing Management', 'marketing_management'),
+    ('📦 LSCM (Logistics & Supply Chain)', 'lscm'),
+    ('💼 BAIS (Business Admin & Info Sys)', 'bais'),
+    ('🏛 PADM (Public Admin & Dev Mgt)', 'padm'),
+    ('💻 Computer Science', 'computer_science'),
+    ('💻 Software Engineering', 'software_engineering'),
+    ('ℹ️ Information Sciences', 'information_sciences'),
+    ('⚡ Electrical Engineering', 'electrical_engineering'),
+    ('⚙️ Mechanical Engineering', 'mechanical_engineering'),
+    ('🧠 Psychology', 'psychology'),
+    ('🌐 PSIR (Political Sci & Int Rel)', 'psir'),
+    ('⚖️ Ethiopian Law', 'ethiopian_law'),
+]
+UNIVERSITY_PRODUCT_RE = re.compile(
+    r'^university_(%s)_y([2-5])_(sem1|sem2|full_year)$'
+    % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
+
+
+def _base_product_config(product_id):
     if product_id in CANONICAL_PRODUCTS:
         return copy.deepcopy(CANONICAL_PRODUCTS[product_id])
-    
-    # Generic format handling for university_{dept}_y{year}_{sem/full}
-    if product_id.startswith('university_'):
-        is_full = product_id.endswith('_full_year')
-        sem1 = product_id.replace('_full_year', '_sem1')
-        sem2 = product_id.replace('_full_year', '_sem2')
+
+    match = UNIVERSITY_PRODUCT_RE.match(product_id)
+    if match:
+        dept, year, plan = match.groups()
+        base = 'university_%s_y%s' % (dept, year)
+        plan_label = {'sem1': 'Semester 1', 'sem2': 'Semester 2', 'full_year': 'Full Academic Year'}[plan]
+        is_full = plan == 'full_year'
         return {
             'id': product_id,
             'category': 'university',
-            'label': product_id.replace('_', ' ').title(),
+            'label': 'University %s - Year %s %s' % (dept.replace('_', ' ').title(), year, plan_label),
             'priceCents': 50000 if is_full else 30000,
             'currency': 'ETB',
-            'entitlements': [sem1, sem2] if is_full else [product_id],
+            'entitlements': [base + '_sem1', base + '_sem2'] if is_full else [product_id],
             'phrasePool': 'university-department',
         }
-    
-    # Fallback to load_packages
-    for pkg in load_packages():
-        if pkg['key'] == product_id:
-            return {
-                'id': pkg['key'],
-                'category': 'general',
-                'label': pkg['label'],
-                'priceCents': pkg['priceCents'],
-                'currency': pkg.get('currency', 'ETB'),
-                'phrasePool': pkg.get('phrasePool', pkg['key']),
-            }
     return None
+
+
+def get_product_config(product_id):
+    """Resolve a product, package or app id to its current label, price and content."""
+    product_id = str(product_id or '').strip()
+    if not product_id:
+        return None
+    product_id = PRODUCT_ALIASES.get(product_id, product_id)
+
+    store = _load_package_store()
+    listed = next((pkg for pkg in store['packages'] if pkg['key'] == product_id), None)
+    cfg = _base_product_config(product_id)
+    if cfg is None:
+        if listed is None:
+            return None
+        cfg = {
+            'id': listed['key'],
+            'category': 'general',
+            'entitlements': [listed['key']],
+        }
+    if listed is not None:
+        cfg.update({k: listed[k] for k in ('label', 'priceCents', 'currency', 'phrasePool')})
+    if product_id in store['prices']:
+        cfg['priceCents'] = store['prices'][product_id]
+    return cfg
+
 
 def get_product_price(product_id):
     cfg = get_product_config(product_id)
-    return cfg['priceCents'] if cfg else 30000
+    return cfg['priceCents'] if cfg else None
+
 
 def get_product_entitlements(product_id):
     cfg = get_product_config(product_id)
     return cfg['entitlements'] if cfg else [product_id]
+
+
+def app_package_id(product_id):
+    """The package id the Android app uses to open what was bought.
+
+    Released app versions compare this id literally, so it must match the
+    app's own package names rather than the bot's."""
+    key = str(product_id or '')
+    if key == 'euee-prep':
+        return 'euee_natural'
+    if key in ('uat', 'uat_all'):
+        return 'aau_uat'
+    if key == 'exit-exam':
+        return 'exit_exam'
+    if key.startswith('university'):
+        return 'department'
+    return key
 
 # ---------------------------------------------------------------------------
 # Purchase References Storage & Management
@@ -875,15 +960,17 @@ def generate_purchase_reference():
     code = ''.join(secrets.choice(chars) for _ in range(5))
     return 'TH-%s' % code
 
-def create_purchase_request(product_id, user_id=None, user_phone=None):
+def create_purchase_request(product_id, user_id=None, user_phone=None, reference=None, language=None):
+    """Store a purchase and return its reference.
+
+    The app may supply the reference it already shows the buyer. Reusing one
+    for a different product returns None."""
     cfg = get_product_config(product_id)
     if not cfg:
         raise ValueError('Invalid product_id: %s' % product_id)
     
-    ref = generate_purchase_reference()
     now = utcnow()
     purchase = {
-        'purchaseReference': ref,
         'productId': cfg['id'],
         'productLabel': cfg['label'],
         'category': cfg['category'],
@@ -893,16 +980,47 @@ def create_purchase_request(product_id, user_id=None, user_phone=None):
         'phrasePool': cfg['phrasePool'],
         'userId': str(user_id) if user_id else None,
         'userPhone': normalize_phone(user_phone) if user_phone else None,
+        'language': language if language in LANGUAGES else None,
         'status': 'pending',
         'createdAt': now,
         'updatedAt': now,
     }
+
     def _mutate(data):
         purchases = data.setdefault('purchases', {})
+        ref = reference or generate_purchase_reference()
+        while not reference and ref in purchases:
+            ref = generate_purchase_reference()
+        existing = purchases.get(ref)
+        if existing:
+            return ref if existing.get('productId') == cfg['id'] else None
+        purchase['purchaseReference'] = ref
         purchases[ref] = purchase
-        return purchase
+        return ref
+
+    return mutate_json(PURCHASES_FILE, default_purchases_store(), _mutate)
+
+
+def set_purchase_status(ref, status, user_id=None):
+    if not ref:
+        return
+
+    def _mutate(data):
+        purchase = (data.get('purchases') or {}).get(ref)
+        if purchase:
+            purchase['status'] = status
+            purchase['updatedAt'] = utcnow()
+            if user_id:
+                purchase['telegramUserId'] = str(user_id)
+
     mutate_json(PURCHASES_FILE, default_purchases_store(), _mutate)
-    return ref
+
+
+def public_purchase(purchase):
+    """Purchase details without anything that identifies the buyer."""
+    hidden = ('userId', 'userPhone', 'telegramUserId')
+    return {k: v for k, v in (purchase or {}).items() if k not in hidden}
+
 
 def get_purchase_by_reference(ref):
     if not ref:
@@ -931,45 +1049,90 @@ DEFAULT_PACKAGES = [
     {'key': 'exit-exam', 'label': 'Exit Exam', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'exit-exam'},
 ]
 
+def _packages_from_env():
+    raw = os.environ.get('PACKAGES_JSON')
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        logger.error('PACKAGES_JSON is not valid JSON; using the default packages')
+        return None
+    return _clean_packages(parsed) or None
+
+
+def _clean_packages(items):
+    packages = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get('key') or item.get('id') or '').strip()
+        try:
+            price = int(float(item.get('priceCents', item.get('price_cents', 0))))
+        except (TypeError, ValueError):
+            price = 0
+        if key and price > 0:
+            packages.append({
+                'key': key,
+                'label': str(item.get('label') or item.get('name') or key).strip(),
+                'priceCents': price,
+                'currency': str(item.get('currency') or 'ETB').upper(),
+                'phrasePool': str(item.get('phrasePool') or item.get('pool') or key).strip(),
+            })
+    return packages
+
+
 def default_packages_store():
-    return {'packages': copy.deepcopy(DEFAULT_PACKAGES)}
+    """PACKAGES_JSON is the starting list; admin edits are saved over it."""
+    return {'packages': _packages_from_env() or copy.deepcopy(DEFAULT_PACKAGES), 'prices': {}}
+
+
+def _load_package_store():
+    store = read_json(PACKAGES_FILE, default_packages_store())
+    return {
+        'packages': _clean_packages(store.get('packages')) or default_packages_store()['packages'],
+        'prices': store.get('prices') or {},
+    }
+
 
 def load_packages():
-    raw_env = os.environ.get('PACKAGES_JSON')
-    if raw_env:
-        try:
-            parsed = json.loads(raw_env)
-            if isinstance(parsed, list) and parsed:
-                return parsed
-        except ValueError:
-            pass
+    return _load_package_store()['packages']
 
-    store = read_json(PACKAGES_FILE, default_packages_store())
-    packages = store.get('packages')
-    if not packages or not isinstance(packages, list):
-        return copy.deepcopy(DEFAULT_PACKAGES)
-    return packages
 
 def save_packages(packages_list):
     def _mutate(data):
         data['packages'] = packages_list
-        return True
+
     mutate_json(PACKAGES_FILE, default_packages_store(), _mutate)
+
+
+def set_product_price(product_id, price_cents):
+    """Change what buyers are charged. Returns False for an unknown product."""
+    cfg = get_product_config(product_id)
+    if not cfg:
+        return False
+
+    def _mutate(data):
+        data.setdefault('prices', {})[cfg['id']] = price_cents
+        for pkg in data.get('packages') or []:
+            if pkg.get('key') == cfg['id']:
+                pkg['priceCents'] = price_cents
+
+    mutate_json(PACKAGES_FILE, default_packages_store(), _mutate)
+    return True
+
 
 def get_package_by_key(package_key):
     cfg = get_product_config(package_key)
-    if cfg:
-        return {
-            'key': cfg['id'],
-            'label': cfg['label'],
-            'priceCents': cfg['priceCents'],
-            'currency': cfg['currency'],
-            'phrasePool': cfg['phrasePool'],
-        }
-    for pkg in load_packages():
-        if pkg['key'] == package_key:
-            return pkg
-    return None
+    if not cfg:
+        return None
+    return {
+        'key': cfg['id'],
+        'label': cfg['label'],
+        'priceCents': cfg['priceCents'],
+        'currency': cfg['currency'],
+        'phrasePool': cfg['phrasePool'],
+    }
 
 def format_money(cents, currency='ETB'):
     return '%.2f %s' % (cents / 100, currency)
@@ -989,6 +1152,16 @@ LANGUAGES = {
 
 MESSAGES = {
     'en': {
+        'invalid_ref': 'I could not find purchase reference %s. Please choose your package from the menu instead:',
+        'already_redeemed_ref': 'This purchase reference has already been used. Send /myaccess to see your code, or /start to buy another package.',
+        'ref_summary': 'Your order from the app:\n\nPackage: %s\nPrice: %s\n\nIs this correct?',
+        'btn_confirm_ref': '✅ Yes, continue',
+        'btn_cancel_ref': '❌ Cancel',
+        'not_your_phone': 'That is not the phone number of this Telegram account. Please tap the "Share Phone Number" button to share your own number.',
+        'duplicate_txid': 'This transaction ID was already used for another purchase. Please check it and send the correct ID. If you think this is a mistake, contact support.',
+        'phone_saved': 'Thank you, your phone number is confirmed. Use this number with your code in the app. Send /myaccess to see your code.',
+        'channel_first': 'Please join @temhiroapp_official first, then tap the button again.',
+        'try_later': 'We could not check your channel membership right now. Please try again in a few minutes.',
         'lang_select': 'Please select your preferred language:',
         'start': 'Welcome to Temhiro Study App! Please choose a package to continue:',
         'package_chosen': 'Package: %s\nPrice: %s\nPlease share your phone number using the button below:',
@@ -1017,6 +1190,13 @@ MESSAGES = {
         'approved_pending_pool': 'Your payment for %s was approved! Our support team is assigning your voucher phrase shortly (Request ID: %s).',
     },
     'am': {
+        'invalid_ref': 'የግዢ መለያ %s አልተገኘም። እባክዎ ፓኬጅዎን ከዝርዝሩ ይምረጡ:',
+        'already_redeemed_ref': 'ይህ የግዢ መለያ ቀደም ሲል ጥቅም ላይ ውሏል። ኮድዎን ለማየት /myaccess፣ ሌላ ፓኬጅ ለመግዛት /start ይላኩ።',
+        'ref_summary': 'ከመተግበሪያው ያዘዙት:\n\nፓኬጅ: %s\nዋጋ: %s\n\nትክክል ነው?',
+        'btn_confirm_ref': '✅ አዎ፣ ቀጥል',
+        'btn_cancel_ref': '❌ ሰርዝ',
+        'not_your_phone': 'ይህ የዚህ ቴሌግራም መለያ ስልክ ቁጥር አይደለም። እባክዎ የራስዎን ቁጥር ለማጋራት "ስልክ ቁጥር ያጋሩ" የሚለውን ቁልፍ ይጫኑ።',
+        'duplicate_txid': 'ይህ የግብይት መለያ ቁጥር ለሌላ ግዢ ጥቅም ላይ ውሏል። እባክዎ አረጋግጠው ትክክለኛውን ይላኩ። ስህተት ነው ብለው ካመኑ ድጋፍ ሰጪውን ያነጋግሩ።',
         'lang_select': 'እባክዎ የሚመርጡትን ቋንቋ ይምረጡ:',
         'start': 'እንኳን ወደ ተምህሮ የጥናት መተግበሪያ በደህና መጡ! ለመቀጠል እባክዎ ፓኬጅ ይምረጡ:',
         'package_chosen': 'ፓኬጅ: %s\nዋጋ: %s\nእባክዎ ከታች ያለውን ቁልፍ ተጠቅመው ስልክ ቁጥርዎን ያጋሩ:',
@@ -1045,7 +1225,10 @@ MESSAGES = {
         'approved_pending_pool': 'ለ %s ያደረጉት ክፍያ ጸድቋል! የድጋፍ ቡድናችን የመቤዠያ ኮድዎን በቅርቡ ይልካል (ጥያቄ መለያ: %s)።',
     },
     'om': {
-        'lang_select': 'Maaloo afaan filattan ይምረጡ:',
+        'invalid_ref': 'Lakkoofsi bittaa %s hin argamne. Maaloo paakeejii keessan tarree keessaa filadhaa:',
+        'btn_confirm_ref': '✅ Eeyyee, itti fufi',
+        'btn_cancel_ref': '❌ Haqi',
+        'lang_select': 'Maaloo afaan filattan filadhaa:',
         'start': 'Baga gara Application Barnoota Temhiro nagaan dhuftan! Maaloo itti fufuuf paakeejii filadhaa:',
         'package_chosen': 'Paakeejii: %s\nGatiisaa: %s\nMallaattoo gadii fayyadamuun lakkoofsa bilbila keessani qoodaa:',
         'share_phone_btn': '📱 Lakkoofsa Bilbilaa Qoodaa',
@@ -1073,9 +1256,11 @@ MESSAGES = {
         'approved_pending_pool': 'Kafaltiin keessan %s faana mirkanaa\'eera! Gareen deeggarsaa keenya dhiyootti koodii ergaa (ID Gaaffii: %s).',
     },
     'so': {
+        'btn_confirm_ref': '✅ Haa, sii wad',
+        'btn_cancel_ref': '❌ Jooji',
         'lang_select': 'Fadlan dooro luqadda aad doorbideyso:',
-        'start': 'Ku soo dhowaw App-ka Waxbarashada ee Temhiro! Fadlan dooro xزمة (package) si aad u jarayso:',
-        'package_chosen': 'Xزمة: %s\nQiimaha: %s\nFadlan la wadaag nambarkaaga telefonka adigoo kullanaya batoonka hoose:',
+        'start': 'Ku soo dhowaw App-ka Waxbarashada ee Temhiro! Fadlan dooro xirmo (package) si aad u jarayso:',
+        'package_chosen': 'Xirmo: %s\nQiimaha: %s\nFadlan la wadaag nambarkaaga telefonka adigoo kullanaya batoonka hoose:',
         'share_phone_btn': '📱 La Wadaag Nambarka Telefonka',
         'invalid_phone': 'Fadlan isticmaal batoonka rasmiga ah ee "La Wadaag Nambarka Telefonka" ee hoose.',
         'payment_method': 'Sidaad u rabtaa inaad u bixiso? Fadlan dooro habka lacag bixinta:',
@@ -1090,7 +1275,7 @@ MESSAGES = {
         'already_approved': 'Waxaad horay u leedahay rasiidh la ansixiyay (ID Request: %s). Soo dir /myaccess si aad u eegto koodka voucher-kaaga.',
         'myaccess_redeemed': 'Voucher-kaaga waxaa la furay %s.',
         'myaccess_voucher': 'Voucher-kaaga %s:\nErayga: %s',
-        'no_voucher': 'Laguma helin voucher firfircoon. Isticmaal /start si aad u doorato xزمة una isdhaafiso.',
+        'no_voucher': 'Laguma helin voucher firfircoon. Isticmaal /start si aad u doorato xirmo una isdhaafiso.',
         'cancelled': 'Hawshii waa la baabi\'iyay. Soo dir /start si aad dib ugu start gareyso.',
         'approved_msg': '🎉 *Lacag bixintaada ee %s waa la ansixiyay!*\n\n📱 *Nambarka Telefonka:*\n`%s`\n\n🔑 *Koodka Voucher-ka:*\n`%s`\n\nSi aad u furato, fur Temhiro Study App oo geli nambarkaaga telefonka iyo koodka voucher-ka.',
         'copy_phone': '📱 %s',
@@ -1101,6 +1286,8 @@ MESSAGES = {
         'approved_pending_pool': 'Lacag bixintaada ee %s waa la ansixiyay! Kooxda taageerada waxay kuu soo diri doonaan koodka voucher-ka dhowaan (ID Request: %s).',
     },
     'ti': {
+        'btn_confirm_ref': '✅ እወ፣ ቀጽል',
+        'btn_cancel_ref': '❌ ሰርዝ',
         'lang_select': 'በጃኹም ዝመርጽዎ ቋንቋ ይረዩ:',
         'start': 'እንካዕ ናብ ናይ ተምህሮ መጽናዕቲ መተግበሪ ብደሓን መጻእኹም! ንምቕጻል በጃኹም ፓኬጅ ይረዩ:',
         'package_chosen': 'ፓኬጅ: %s\nዋጋ: %s\nበጃኹም ኣብ ታሕቲ ዘሎ መላገቢ ብምጥቃም ቁጽሪ ስልኽኩም ኣካፍሉ:',
@@ -1144,7 +1331,7 @@ def set_user_lang(user_id, lang_code):
     mutate_json(USERS_FILE, default_users(), _mutate)
 
 def get_msg(user_id, key, *args):
-    lang = get_user_lang(user_id)
+    lang = get_user_lang(user_id) if user_id else 'en'
     text = MESSAGES.get(lang, MESSAGES['en']).get(key) or MESSAGES['en'].get(key, '')
     if args:
         try:
@@ -1161,15 +1348,6 @@ def build_language_keyboard():
         rows.append(row)
     return {'inline_keyboard': rows}
 
-def build_category_keyboard():
-    rows = [
-        [{'text': '🎓 Freshman', 'callback_data': 'cat:freshman'}],
-        [{'text': '🏛 University Department', 'callback_data': 'cat:university'}],
-        [{'text': '📋 COC Exam Preparation', 'callback_data': 'cat:coc'}],
-        [{'text': '📚 EUEE / UAT / Other Packages', 'callback_data': 'cat:other'}]
-    ]
-    return {'inline_keyboard': rows}
-
 def build_freshman_stream_keyboard():
     rows = [
         [{'text': '🧪 Natural Science (Year 1)', 'callback_data': 'freshman:nat'}],
@@ -1178,13 +1356,23 @@ def build_freshman_stream_keyboard():
     ]
     return {'inline_keyboard': rows}
 
-def build_plan_keyboard(prefix):
+def _price_button(label, product_id):
+    return [{'text': '%s — %s' % (label, format_money(get_product_price(product_id))),
+             'callback_data': 'package:%s' % product_id}]
+
+def build_plan_keyboard(prefix, back='cat:main'):
     rows = [
-        [{'text': 'Semester 1 — 300 ETB', 'callback_data': '%s_sem1' % prefix}],
-        [{'text': 'Semester 2 — 300 ETB', 'callback_data': '%s_sem2' % prefix}],
-        [{'text': '🌟 Full Academic Year — 500 ETB (Unlocks Both)', 'callback_data': '%s_full_year' % prefix}],
-        [{'text': '🔙 Back', 'callback_data': 'cat:main'}]
+        _price_button('Semester 1', prefix + '_sem1'),
+        _price_button('Semester 2', prefix + '_sem2'),
+        _price_button('🌟 Full Academic Year', prefix + '_full_year'),
+        [{'text': '🔙 Back', 'callback_data': back}],
     ]
+    return {'inline_keyboard': rows}
+
+def build_uat_keyboard():
+    rows = [_price_button(CANONICAL_PRODUCTS[key]['label'], key)
+            for key in ('aau_uat', 'uat_aastu_astu', 'uat_all')]
+    rows.append([{'text': '🔙 Back', 'callback_data': 'cat:main'}])
     return {'inline_keyboard': rows}
 
 def build_university_year_keyboard():
@@ -1196,25 +1384,8 @@ def build_university_year_keyboard():
     return {'inline_keyboard': rows}
 
 def build_university_dept_keyboard(year):
-    departments = [
-        ('📊 Accounting & Finance', 'accounting_finance'),
-        ('📈 Economics', 'economics'),
-        ('👔 Management', 'management'),
-        ('📢 Marketing Management', 'marketing_management'),
-        ('📦 LSCM (Logistics & Supply Chain)', 'lscm'),
-        ('💼 BAIS (Business Admin & Info Sys)', 'bais'),
-        ('🏛 PADM (Public Admin & Dev Mgt)', 'padm'),
-        ('💻 Computer Science', 'computer_science'),
-        ('💻 Software Engineering', 'software_engineering'),
-        ('ℹ️ Information Sciences', 'information_sciences'),
-        ('⚡ Electrical Engineering', 'electrical_engineering'),
-        ('⚙️ Mechanical Engineering', 'mechanical_engineering'),
-        ('🧠 Psychology', 'psychology'),
-        ('🌐 PSIR (Political Sci & Int Rel)', 'psir'),
-        ('⚖️ Ethiopian Law', 'ethiopian_law'),
-    ]
     rows = []
-    for label, dept_key in departments:
+    for label, dept_key in UNIVERSITY_DEPARTMENTS:
         rows.append([{'text': label, 'callback_data': 'univ_dept:%s:y%s' % (dept_key, year)}])
     rows.append([{'text': '🔙 Back to Years', 'callback_data': 'cat:university'}])
     return {'inline_keyboard': rows}
@@ -1229,7 +1400,7 @@ def build_coc_keyboard():
         ('💻 Computer Science & Info IT/Science COC', 'coc_cs_is'),
         ('⚖️ Law COC Exam', 'coc_law'),
     ]
-    rows = [[{'text': '%s — 300 ETB' % label, 'callback_data': 'package:%s' % key}] for label, key in departments]
+    rows = [_price_button(label, key) for label, key in departments]
     rows.append([{'text': '🔙 Back to Categories', 'callback_data': 'cat:main'}])
     return {'inline_keyboard': rows}
 
@@ -1255,7 +1426,11 @@ def get_start_message(user_id=None):
 # Message Builders
 # ---------------------------------------------------------------------------
 
-def build_request_message(request):
+def escape_md(value):
+    """Escape text for Telegram's Markdown so a name like some_user cannot break the message."""
+    return re.sub(r'([_*`\[])', r'\\\1', str(value if value is not None else ''))
+
+def build_request_message(request, warning=None):
     user = request.get('user') or {}
     phone = request.get('phone') or {}
     phone_text = phone.get('number') or 'n/a'
@@ -1265,14 +1440,15 @@ def build_request_message(request):
     return '\n'.join([
         '📌 *New Access Request Pending Review*',
         'Request ID: `%s`' % request.get('requestId'),
-        '%sProduct/Package: %s (%s)' % (ref_line, request.get('packageLabel'), format_money(request.get('priceCents'), request.get('currency'))),
-        'Payment Method: %s' % (request.get('paymentMethodLabel') or request.get('paymentMethod') or 'N/A'),
-        'Payer Name: %s' % (request.get('name') or full_name),
-        'Telegram User: @%s (`%s`)' % (user.get('username') or 'no_username', user.get('id')),
+        '%sProduct/Package: %s (%s)' % (ref_line, escape_md(request.get('packageLabel')), format_money(request.get('priceCents'), request.get('currency'))),
+        'Payment Method: %s' % escape_md(request.get('paymentMethodLabel') or request.get('paymentMethod') or 'N/A'),
+        'Payer Name: %s' % escape_md(request.get('name') or full_name),
+        'Telegram User: %s (`%s`)' % (escape_md('@' + user['username']) if user.get('username') else 'no username', user.get('id')),
         'Phone: `%s`%s' % (phone_text, phone_verified),
         'Transaction ID: `%s`' % request.get('transactionId'),
-        'Transaction Link: %s' % request.get('transactionLink'),
+        'Transaction Link: %s' % escape_md(request.get('transactionLink')),
         '',
+        *([escape_md(warning), ''] if warning else []),
         'Approve this request only after verifying the payment.',
     ])
 
@@ -1293,7 +1469,7 @@ def build_approved_channel_lock_message(package_label, request_id, user_id=None)
         "🎉 *Payment Approved!*\n\n"
         "Your payment for *%s* has been verified!\n\n"
         "📢 *Final Step*: Join our official Telegram channel *@temhiroapp_official* to claim your secret voucher phrase."
-        % package_label
+        % escape_md(package_label)
     )
     keyboard = {
         'inline_keyboard': [
@@ -1304,7 +1480,7 @@ def build_approved_channel_lock_message(package_label, request_id, user_id=None)
     return text, keyboard
 
 def build_approved_message(package_label, voucher_phrase, user_id=None, phone_number=None):
-    text = get_msg(user_id, 'approved_msg', package_label, phone_number or 'N/A', voucher_phrase)
+    text = get_msg(user_id, 'approved_msg', escape_md(package_label), phone_number or 'N/A', voucher_phrase)
     keyboard = {
         'inline_keyboard': [
             [{'text': get_msg(user_id, 'btn_copy_phone'), 'callback_data': 'copy_phone:%s' % (phone_number or '')}],
@@ -1327,10 +1503,10 @@ def build_pending_assignment_message(pending):
                         user.get('username') or 'no_username', phone, verified))
     return '\n'.join(lines)
 
-def notify_admin(request):
+def notify_admin(request, warning=None):
     if not ADMIN_CHAT_ID:
         raise RuntimeError('Missing ADMIN_CHAT_ID in environment')
-    send_message(ADMIN_CHAT_ID, build_request_message(request), parse_mode='Markdown', reply_markup={
+    send_message(ADMIN_CHAT_ID, build_request_message(request, warning), parse_mode='Markdown', reply_markup={
         'inline_keyboard': [[
             {'text': '✅ Approve', 'callback_data': 'approve:%s' % request['requestId']},
             {'text': '❌ Reject', 'callback_data': 'reject:%s' % request['requestId']},
@@ -1343,122 +1519,55 @@ def notify_admin(request):
 # ---------------------------------------------------------------------------
 
 
-class PoolEmptyError(Exception):
-    pass
+VOUCHER_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 
 
-def _load_pool_phrases(pool_key):
-    """Read phrases for a pool from a text file inside PHRASES_DIR.
-
-    File layout:
-        <PHRASES_DIR>/<pool_key>.txt        -> phrase per line, ignores blanks
-        <PHRASES_DIR>/<pool_key>@<suffix>.txt -> lines starting with '<phrase>:'
-                                               are split into phrase / extra
-    """
-    directory = PHRASES_DIR
-    phrase_file = os.path.join(directory, '%s.txt' % pool_key)
-    if os.path.exists(phrase_file):
-        with open(phrase_file, 'r', encoding='utf-8') as fh:
-            lines = [line.strip() for line in fh if line.strip()]
-        return [line for line in lines if not line.startswith('#')]
-
-    entries = []
-    if os.path.isdir(directory):
-        prefix = '%s@' % pool_key
-        for name in os.listdir(directory):
-            if not name.startswith(prefix) or not name.endswith('.txt'):
-                continue
-            with open(os.path.join(directory, name), 'r', encoding='utf-8') as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line or line.startswith('#'):
-                        continue
-                    if ':' in line:
-                        phrase, _, extra = line.partition(':')
-                        entries.append({'phrase': phrase.strip(), 'extra': extra.strip()})
-                    else:
-                        entries.append({'phrase': line, 'extra': ''})
-    return entries
+def _new_voucher_code():
+    return ''.join(secrets.choice(VOUCHER_ALPHABET) for _ in range(12))
 
 
-def _as_pool_entry(item):
-    if isinstance(item, dict):
-        return {'phrase': str(item.get('phrase') or item.get('code') or ''), 'extra': str(item.get('extra') or '')}
-    return {'phrase': str(item), 'extra': ''}
+def issue_voucher(pool_key, details):
+    """Create the voucher for a request and record its owner in one step.
 
-
-def _normalize_pool(pool):
-    """Migrate older pool layouts (available/issued, plain-string lists) into
-    the current unused/assigned dict layout so reserved phrases are never
-    double-issued when old data is reused."""
-    if 'unused' not in pool:
-        pool['unused'] = []
-        old_available = pool.pop('available', None)
-        if old_available:
-            pool['unused'] = [_as_pool_entry(item) for item in old_available]
-    if 'assigned' not in pool:
-        pool['assigned'] = []
-        old_issued = pool.pop('issued', None)
-        if isinstance(old_issued, dict):
-            pool['assigned'] = [_as_pool_entry(item) for item in old_issued.values()]
-        elif isinstance(old_issued, list):
-            pool['assigned'] = [_as_pool_entry(item) for item in old_issued]
-    return pool
-
-
-def _hydrate_pool(data, pool_key):
-    """Ensure 'data' has a complete entry for pool_key. Loads every phrase that
-    is not already tracked in the store so new phrase files show up in
-    /assign without a restart."""
-    pool = data['packages'].get(pool_key)
-    if pool is None:
-        pool = {'unused': [], 'assigned': []}
-        data['packages'][pool_key] = pool
-    pool = _normalize_pool(pool)
-
-    unused_by_phrase = {str(item['phrase']) for item in pool['unused']}
-    assigned_by_phrase = {str(item['phrase']) for item in pool['assigned']}
-
-    loaded = _load_pool_phrases(pool_key)
-    for entry in loaded:
-        phrase = entry if isinstance(entry, str) else entry.get('phrase')
-        extra = '' if isinstance(entry, str) else entry.get('extra', '')
-        key = str(phrase)
-        if key in unused_by_phrase or key in assigned_by_phrase:
-            continue
-        pool['unused'].append({'phrase': key, 'extra': extra})
-
-    return pool
-
-
-def reserve_voucher(pool_key):
-    """Pick and remove the first unused voucher for a pool atomically.
-    Returns {'phrase': ..., 'extra': ...} or raises PoolEmptyError."""
-    def _reserve(data):
-        pool = _hydrate_pool(data, pool_key)
-        if not pool['unused']:
-            raise PoolEmptyError('Pool "%s" is empty' % pool_key)
-        entry = pool['unused'].pop(0)
-        assigned = pool.setdefault('assigned', [])
-        assigned.append(dict(entry))
-        return dict(entry)
-
-    return mutate_json(VOUCHERS_FILE, default_vouchers(), _reserve)
-
-
-def record_voucher_assignment(entry):
-    """Persist a fully-assigned voucher (with owner details) into the 'issued'
-    map so get_voucher_for_user / find_voucher / redeem_code can find it."""
-    def _record(data):
+    Codes an admin added with /addvouchers are used first; otherwise a new
+    random code is made. The lists in phrases/ are not used: they are in the
+    repository, so anyone who has seen it knows them."""
+    def _issue(data):
         issued = data.setdefault('issued', {})
-        issued[str(entry.get('phrase'))] = entry
-        return True
+        for entry in issued.values():
+            if entry.get('requestId') == details['requestId']:
+                return dict(entry)
 
-    return mutate_json(VOUCHERS_FILE, default_vouchers(), _record)
+        pool = data.setdefault('packages', {}).setdefault(pool_key, {})
+        for old_list in ('unused', 'available'):
+            pool.pop(old_list, None)
+        code = None
+        added = pool.get('phrases') or []
+        while added and code is None:
+            candidate = str(added.pop(0))
+            code = candidate if candidate not in issued else None
+        while code is None or code in issued:
+            code = _new_voucher_code()
+        issued[code] = dict(details, phrase=code, extra='')
+        return dict(issued[code])
+
+    return mutate_json(VOUCHERS_FILE, default_vouchers(), _issue)
+
+
+def add_vouchers(pool_key, codes):
+    """Queue admin-supplied codes. Returns how many were new."""
+    def _add(data):
+        issued = data.setdefault('issued', {})
+        queued = data.setdefault('packages', {}).setdefault(pool_key, {}).setdefault('phrases', [])
+        fresh = [c for c in dict.fromkeys(codes) if c not in queued and c not in issued]
+        queued.extend(fresh)
+        return len(fresh)
+
+    return mutate_json(VOUCHERS_FILE, default_vouchers(), _add)
 
 
 def get_voucher_for_user(user_id):
-    """Look up the most recently assigned, not-yet-redeemed voucher of a user."""
+    """The user's newest unused voucher, or their newest redeemed one."""
     data = read_json(VOUCHERS_FILE, default_vouchers())
     issued = data.get('issued') or {}
     entries = []
@@ -1466,11 +1575,11 @@ def get_voucher_for_user(user_id):
         if str(entry.get('ownerId')) != str(user_id):
             continue
         status = normalize_voucher_status(entry)
-        if status in ('assigned', 'issued'):
+        if status in ('assigned', 'issued', 'redeemed'):
             entries.append(entry)
     if not entries:
         return None
-    entries.sort(key=lambda item: str(item.get('assignedAt') or ''), reverse=True)
+    entries.sort(key=lambda item: (not item.get('redeemed'), str(item.get('assignedAt') or '')), reverse=True)
     return entries[0]
 
 
@@ -1504,7 +1613,7 @@ def verify_init_data(init_data):
         return None
 
     try:
-        parsed = dict(pair.split('=', 1) for pair in str(init_data).split('&'))
+        parsed = dict(parse_qsl(str(init_data), keep_blank_values=True, strict_parsing=True))
     except ValueError:
         return None
 
@@ -1526,7 +1635,7 @@ def verify_init_data(init_data):
         return None
 
     try:
-        user = json.loads(unquote(parsed.get('user', '{}')))
+        user = json.loads(parsed.get('user', '{}'))
     except ValueError:
         user = None
     return user if isinstance(user, dict) else None
@@ -1619,7 +1728,7 @@ def resolve_auth_token(token):
             return None
         return str(entry.get('userId'))
 
-    return mutate_json(AUTH_TOKENS_FILE, default_auth_tokens(), _read)
+    return _read(read_json(AUTH_TOKENS_FILE, default_auth_tokens()))
 
 
 def default_access_tokens():
@@ -1670,7 +1779,7 @@ def resolve_access_token(token):
             return 'expired', entry
         return 'valid', entry
 
-    return mutate_json(ACCESS_TOKENS_FILE, default_access_tokens(), _read)
+    return _read(read_json(ACCESS_TOKENS_FILE, default_access_tokens()))
 
 
 def revoke_access_token(token):
@@ -1706,17 +1815,21 @@ def revoke_entitlement(entitlement_id):
 
 
 RATE_LIMIT = {}
+RATE_LIMIT_LOCK = threading.Lock()
 
 
 def rate_limit_redeem(user_key, max_hits=REDEEM_RATE_LIMIT_MAX, window_ms=REDEEM_RATE_LIMIT_WINDOW_MS):
     now_ms = int(time.time() * 1000)
-    hits = [ts for ts in RATE_LIMIT.get(user_key, []) if now_ms - ts < window_ms]
-    if len(hits) >= max_hits:
+    with RATE_LIMIT_LOCK:
+        if len(RATE_LIMIT) > 10000:
+            for key in [k for k, hits in RATE_LIMIT.items() if not hits or now_ms - hits[-1] > window_ms]:
+                del RATE_LIMIT[key]
+        hits = [ts for ts in RATE_LIMIT.get(user_key, []) if now_ms - ts < window_ms]
+        allowed = len(hits) < max_hits
+        if allowed:
+            hits.append(now_ms)
         RATE_LIMIT[user_key] = hits
-        return False
-    hits.append(now_ms)
-    RATE_LIMIT[user_key] = hits
-    return True
+        return allowed
 
 
 def find_voucher(owner_id, phrase):
@@ -1801,6 +1914,13 @@ def activate_voucher(phone, phrase):
     if not phrase:
         return {'error': 'Missing redeem code'}
 
+    # Read the purchase before locking the vouchers. Approving locks users and
+    # then vouchers, so locking them here in the other order would deadlock.
+    issued_now = read_json(VOUCHERS_FILE, default_vouchers()).get('issued') or {}
+    if phrase not in issued_now and phrase.upper() in issued_now:
+        phrase = phrase.upper()
+    request = get_request_by_id((issued_now.get(phrase) or {}).get('requestId'))
+
     def _activate(data):
         issued = data.setdefault('issued', {})
         entry = issued.get(phrase)
@@ -1814,14 +1934,6 @@ def activate_voucher(phone, phrase):
             return {'error': 'Voucher was revoked'}
         if status != 'assigned':
             return {'error': 'Voucher is not assigned to you yet'}
-
-        request = None
-        if entry.get('requestId'):
-            users = read_json(USERS_FILE, default_users())
-            for candidate in (users.get('requests') or {}).values():
-                if candidate.get('requestId') == entry.get('requestId'):
-                    request = candidate
-                    break
 
         stored_phone = normalize_phone(entry.get('phone'))
         if not stored_phone or stored_phone != phone_digits:
@@ -1837,8 +1949,9 @@ def activate_voucher(phone, phrase):
         if request is None or request.get('status') not in ('approved', 'delivered'):
             return {'error': 'Payment was not approved'}
 
-        pkg = get_package_by_key(entry.get('packageKey'))
-        if pkg is None:
+        # Not checked against the current menu: a buyer keeps what they paid
+        # for even if the admin has since deleted the package.
+        if not entry.get('packageKey'):
             return {'error': 'Package is invalid'}
 
         entry['redeemed'] = True
@@ -1873,6 +1986,7 @@ def activate_voucher(phone, phrase):
         return True
 
     mutate_json(ENTITLEMENTS_FILE, default_entitlements(), _record)
+    set_purchase_status((request or {}).get('purchaseReference'), 'redeemed')
     return result
 
 
@@ -1900,16 +2014,16 @@ def _price_etb(package_key):
         return None
 
 
-def _sale_count(requests, approved_map=None):
-    """Count paid requests (have a voucher or are approved/delivered)."""
-    approved_map = approved_map or {}
-    count = 0
-    for req in requests:
-        if approved_map.get(req.get('requestId')) is not None:
-            count += 1
-        elif req.get('status') in ('approved', 'delivered'):
-            count += 1
-    return count
+PAID_STATUSES = ('approved', 'pending_assignment', 'delivered')
+
+
+def _paid_requests(requests):
+    return [req for req in requests if req.get('status') in PAID_STATUSES]
+
+
+def _sales_total_etb(requests):
+    """What buyers were actually charged, so later price changes do not alter it."""
+    return round(sum(int(req.get('priceCents') or 0) for req in _paid_requests(requests)) / 100.0, 2)
 
 
 def write_exports(requests_by_package):
@@ -1929,7 +2043,7 @@ def write_exports(requests_by_package):
     written = []
     for package_key, requests in requests_by_package.items():
         pkg = get_package_by_key(package_key)
-        label = (pkg['label'] if pkg else package_key).replace(' ', '_')
+        label = re.sub(r'[^\w-]+', '_', pkg['label'] if pkg else str(package_key))
         filename = '%s_%s.xlsx' % (datetime.now().strftime('%Y%m%d_%H%M%S'), label)
         file_path = os.path.join(EXPORTS_DIR, filename)
         write_excel_requests(file_path, requests, approved_map=approved_map)
@@ -1971,28 +2085,27 @@ def write_excel_requests(file_path, requests, approved_map=None):
             (voucher or {}).get('ownerId') if voucher else '',
             (voucher or {}).get('phone') if voucher else '',
             (voucher or {}).get('ownerName') if voucher else '',
-            _price_etb(req.get('packageKey')) or '',
+            int(req.get('priceCents') or 0) / 100.0,
         ])
 
     _autofit_excel(ws)
-    _write_total_sales_sheet(wb, requests, approved_map)
+    _write_total_sales_sheet(wb, requests)
     wb.save(file_path)
 
 
-def _write_total_sales_sheet(wb, requests, approved_map=None):
+def _write_total_sales_sheet(wb, requests):
     """Add a 'Total Sales' tab that sums the price of each paid row."""
     package_key = next((r.get('packageKey') for r in requests if r.get('packageKey')), None)
     pkg = get_package_by_key(package_key) if package_key else None
     label = (pkg['label'] if pkg else package_key or '') or ''
     price = _price_etb(package_key)
-    sales = _sale_count(requests, approved_map)
 
     ws = wb.create_sheet('Total Sales')
     _write_excel_headers(ws, ['Metric', 'Value'])
     ws.append(['Package', label])
-    ws.append(['Unit price (ETB)', price if price is not None else ''])
-    ws.append(['Sales count', sales])
-    ws.append(['Total sales (ETB)', round(price * sales, 2) if price is not None else ''])
+    ws.append(['Current price (ETB)', price if price is not None else ''])
+    ws.append(['Sales count', len(_paid_requests(requests))])
+    ws.append(['Total sales (ETB)', _sales_total_etb(requests)])
     _autofit_excel(ws)
 
 
@@ -2005,7 +2118,7 @@ def write_excel_totals(file_path, requests_by_package):
     for package_key, requests in requests_by_package.items():
         pkg = get_package_by_key(package_key)
         label = pkg['label'] if pkg else package_key
-        approved = sum(1 for req in requests if req.get('status') == 'approved')
+        approved = len(_paid_requests(requests))
         pending = sum(1 for req in requests if req.get('status') in ('pending', 'processing'))
         rejected = sum(1 for req in requests if req.get('status') == 'rejected')
         ws.append([label, len(requests), approved, pending, rejected])
@@ -2013,15 +2126,15 @@ def write_excel_totals(file_path, requests_by_package):
     _autofit_excel(ws)
 
     ts = wb.create_sheet('Total Sales')
-    _write_excel_headers(ts, ['Package', 'Unit Price (ETB)', 'Sales Count', 'Total Sales (ETB)'])
+    _write_excel_headers(ts, ['Package', 'Current Price (ETB)', 'Sales Count', 'Total Sales (ETB)'])
     grand_total = 0.0
     for package_key, requests in requests_by_package.items():
         pkg = get_package_by_key(package_key)
         label = pkg['label'] if pkg else package_key
         price = _price_etb(package_key)
-        sales = _sale_count(requests)
-        row_total = round((price or 0.0) * sales, 2) if price is not None else ''
-        grand_total += (price or 0.0) * sales if price is not None else 0.0
+        sales = len(_paid_requests(requests))
+        row_total = _sales_total_etb(requests)
+        grand_total += row_total
         ts.append([label, price if price is not None else '', sales, row_total])
     ts.append(['GRAND TOTAL', '', '', round(grand_total, 2)])
     _autofit_excel(ts)
@@ -2056,13 +2169,13 @@ def _autofit_excel(ws):
 def _store_user_profile(data, user):
     uid = str(user.get('id'))
     users = data.setdefault('users', {})
-    users[uid] = {
+    users.setdefault(uid, {}).update({
         'firstName': user.get('first_name') or user.get('firstName') or '',
         'lastName': user.get('last_name') or user.get('lastName') or '',
         'username': user.get('username') or '',
         'languageCode': user.get('language_code') or '',
         'lastSeen': utcnow(),
-    }
+    })
 
 
 def _get_user_profile(data, user_id):
@@ -2120,11 +2233,7 @@ def _new_draft(user_id):
 
 
 def _get_draft(user_id):
-    def _read(data):
-        drafts = data.setdefault('drafts', {})
-        return drafts.get(str(user_id))
-
-    return mutate_json(USERS_FILE, default_users(), _read)
+    return (read_json(USERS_FILE, default_users()).get('drafts') or {}).get(str(user_id))
 
 
 def _save_draft(user_id, draft):
@@ -2149,7 +2258,9 @@ def _submit(data, user_id, draft):
     requests = data.setdefault('requests', {})
 
     profile = _get_user_profile(data, user_id)
-    package = get_package_by_key(draft.get('package')) or DEFAULT_PACKAGES[0]
+    package = get_package_by_key(draft.get('package'))
+    if not package:
+        raise ValueError('Unknown package %r in draft of user %s' % (draft.get('package'), user_id))
     phone = draft.get('phone') or {}
     request = _new_request(user_id, profile, package, phone)
     request.update({
@@ -2163,25 +2274,44 @@ def _submit(data, user_id, draft):
         'updatedAt': utcnow(),
     })
     requests[str(request['requestId'])] = request
-    
-    # Mark associated purchase request as submitted
-    ref = draft.get('purchaseReference')
-    if ref:
-        def _update_p(p_data):
-            p = (p_data.get('purchases') or {}).get(ref)
-            if p:
-                p['status'] = 'submitted'
-                p['updatedAt'] = utcnow()
-                p['telegramUserId'] = str(user_id)
-            return True
-        mutate_json(PURCHASES_FILE, default_purchases_store(), _update_p)
-
     return request
 
 
 # ---------------------------------------------------------------------------
 # Flow: state machine steps
 # ---------------------------------------------------------------------------
+
+
+def requests_with_transaction(txid, exclude_request_id=None):
+    """Requests, other than rejected ones, that already use this transaction ID."""
+    wanted = str(txid or '').strip().upper()
+    data = read_json(USERS_FILE, default_users())
+    return [req for req in (data.get('requests') or {}).values()
+            if str(req.get('transactionId') or '').strip().upper() == wanted
+            and req.get('status') != 'rejected'
+            and req.get('requestId') != exclude_request_id]
+
+
+def _start_from_purchase(user_id, purchase):
+    """Begin a draft for a purchase made in the app and ask the buyer to confirm it."""
+    if purchase.get('status') in ('approved', 'redeemed', 'delivered'):
+        return _get_draft(user_id) or _new_draft(user_id), get_msg(user_id, 'already_redeemed_ref'), None
+
+    package = get_package_by_key(purchase.get('productId'))
+    if not package:
+        return (_new_draft(user_id), get_msg(user_id, 'invalid_ref', purchase['purchaseReference']),
+                build_package_keyboard())
+
+    ref = purchase['purchaseReference']
+    draft = _new_draft(user_id)
+    draft.update({'package': package['key'], 'purchaseReference': ref, 'step': 'ref_confirm'})
+    _save_draft(user_id, draft)
+    message = get_msg(user_id, 'ref_summary', package['label'],
+                      format_money(package['priceCents'], package['currency']))
+    return draft, message, {'inline_keyboard': [[
+        {'text': get_msg(user_id, 'btn_confirm_ref'), 'callback_data': 'confirm_ref:%s' % ref},
+        {'text': get_msg(user_id, 'btn_cancel_ref'), 'callback_data': 'cancel_ref'},
+    ]]}
 
 
 def handle_draft_step(user, text):
@@ -2193,70 +2323,26 @@ def handle_draft_step(user, text):
     reply_markup = None
     clean_text = str(text or '').strip()
 
-    # Purchase Reference Lookup check if text looks like TH-XXXXX
-    if is_valid_purchase_reference_format(clean_text) and (step in ('package', 'reference') or clean_text.upper().startswith('TH-')):
-        ref_data = get_purchase_by_reference(clean_text)
-        if not ref_data:
-            return draft, get_msg(user_id, 'invalid_ref'), None
-        if ref_data.get('status') in ('redeemed', 'delivered'):
-            return draft, get_msg(user_id, 'already_redeemed_ref'), None
-
-        # Lock in package and reference
-        product_id = ref_data.get('productId')
-        package = get_package_by_key(product_id) or {
-            'key': product_id,
-            'label': ref_data.get('productLabel'),
-            'priceCents': ref_data.get('priceCents'),
-            'currency': ref_data.get('currency', 'ETB'),
-            'phrasePool': ref_data.get('phrasePool', 'freshman'),
-        }
-
-        entitlements_str = '\n'.join(['✓ %s' % e.replace('_', ' ').title() for e in ref_data.get('entitlements', [product_id])])
-        draft.update({
-            'package': package['key'],
-            'purchaseReference': ref_data['purchaseReference'],
-            'step': 'ref_confirm',
-            'updatedAt': utcnow(),
-        })
-        _save_draft(user_id, draft)
-
-        message = get_msg(
-            user_id, 'ref_summary',
-            package['label'],
-            format_money(package['priceCents'], package['currency']),
-            entitlements_str
-        )
-        reply_markup = {
-            'inline_keyboard': [[
-                {'text': get_msg(user_id, 'btn_confirm_ref'), 'callback_data': 'confirm_ref:%s' % ref_data['purchaseReference']},
-                {'text': get_msg(user_id, 'btn_cancel_ref'), 'callback_data': 'cancel_ref'},
-            ]]
-        }
-        return draft, message, reply_markup
+    if step in ('package', 'ref_confirm') or clean_text.upper().startswith('TH-'):
+        purchase = get_purchase_by_reference(clean_text) if is_valid_purchase_reference_format(clean_text) else None
+        if purchase:
+            return _start_from_purchase(user_id, purchase)
+        if clean_text.upper().startswith('TH-'):
+            return draft, get_msg(user_id, 'invalid_ref', clean_text[:20]), build_package_keyboard()
 
     if step == 'ref_confirm' and clean_text.startswith('confirm_ref:'):
-        ref = clean_text.split(':', 1)[1]
         draft.update({'step': 'phone', 'updatedAt': utcnow()})
         _save_draft(user_id, draft)
-        message = get_msg(user_id, 'package_chosen', draft.get('package'), format_money(get_product_price(draft.get('package'))))
-        reply_markup = build_phone_share_keyboard(user_id)
-        return draft, message, reply_markup
-
-    if step == 'package':
-        package = get_package_by_key(text)
-        if not package:
-            return draft, get_start_message(user_id), build_package_keyboard()
-        draft.update({'package': package['key'], 'step': 'phone', 'updatedAt': utcnow()})
-        _save_draft(user_id, draft)
+        package = get_package_by_key(draft.get('package'))
         message = get_msg(user_id, 'package_chosen', package['label'], format_money(package['priceCents'], package['currency']))
-        reply_markup = build_phone_share_keyboard(user_id)
+        return draft, message, build_phone_share_keyboard(user_id)
 
-    elif step == 'phone':
-        draft.update({'phone': {'number': text, 'verified': False}, 'step': 'method', 'updatedAt': utcnow()})
-        _save_draft(user_id, draft)
-        message = get_msg(user_id, 'payment_method')
-        reply_markup = build_payment_method_keyboard()
+    if step in ('package', 'ref_confirm'):
+        return draft, get_start_message(user_id), build_package_keyboard()
 
+    if step == 'phone':
+        # A typed number is not proof of ownership, and the app only accepts a verified one.
+        return draft, get_msg(user_id, 'invalid_phone'), build_phone_share_keyboard(user_id)
     elif step == 'method':
         method = get_payment_method(text)
         if not method:
@@ -2286,7 +2372,10 @@ def handle_draft_step(user, text):
         if not is_valid_transaction_id(method, text):
             message = get_msg(user_id, 'invalid_txid', get_payment_method(method)['label'], id_format_hint(method))
             return draft, message, None
-        draft.update({'txid': text.strip(), 'step': 'done', 'updatedAt': utcnow()})
+        if any(req.get('status') in PAID_STATUSES or str(req.get('userId')) == str(user_id)
+               for req in requests_with_transaction(text)):
+            return draft, get_msg(user_id, 'duplicate_txid'), None
+        draft.update({'txid': text.strip().upper(), 'step': 'done', 'updatedAt': utcnow()})
         _save_draft(user_id, draft)
         return draft, None, None
 
@@ -2312,37 +2401,51 @@ def submit_request(user_id, draft):
     if status == 'pending':
         logger.info('New request %s (user %s) persisted; notifying admin', request.get('requestId'), user_id)
         send_message(user_id, build_pending_message(request))
-        notify_admin(request)
+        set_purchase_status(request.get('purchaseReference'), 'submitted', user_id)
+        others = requests_with_transaction(request.get('transactionId'), request.get('requestId'))
+        warning = None
+        if others:
+            warning = '⚠️ WARNING: this transaction ID is also used in request %s. Check who really paid.' % (
+                ', '.join(req.get('requestId') for req in others))
+        notify_admin(request, warning)
     elif status in ('approved', 'pending_assignment', 'delivered'):
         send_message(user_id, build_already_approved_message(request))
     return request
 
 
 def finalize_request(request_id, decision, admin_user):
-    """decision: 'approved' or 'rejected'."""
+    """decision: 'approved' or 'rejected'. Only a pending request can change.
+
+    Returns (outcome, request): 'ok' | 'missing' | 'handled' | 'duplicate'."""
     def _do(data):
         requests = data.get('requests') or {}
-        for req in requests.values():
-            if req.get('requestId') != request_id:
-                continue
-            if decision == 'approved':
-                req['status'] = 'approved'
-                req['approvedAt'] = utcnow()
-                req['approvedBy'] = str(admin_user.get('id'))
-            else:
-                req['status'] = 'rejected'
-                req['rejectedAt'] = utcnow()
-                req['rejectedBy'] = str(admin_user.get('id'))
-            req['updatedAt'] = utcnow()
-            return req
-        return None
+        req = next((r for r in requests.values() if r.get('requestId') == request_id), None)
+        if req is None:
+            return 'missing', None
+        if req.get('status') != 'pending':
+            return 'handled', req
+        if decision == 'approved':
+            txid = str(req.get('transactionId') or '').strip().upper()
+            if txid and any(
+                    other is not req and other.get('status') in PAID_STATUSES
+                    and str(other.get('transactionId') or '').strip().upper() == txid
+                    for other in requests.values()):
+                return 'duplicate', req
+        req['status'] = decision
+        req[decision + 'At'] = utcnow()
+        req[decision + 'By'] = str(admin_user.get('id'))
+        req['updatedAt'] = utcnow()
+        return 'ok', req
 
-    return mutate_json(USERS_FILE, default_users(), _do)
+    outcome, req = mutate_json(USERS_FILE, default_users(), _do)
+    if outcome == 'ok':
+        set_purchase_status(req.get('purchaseReference'), decision)
+    return outcome, req
 
 
 def assign_voucher(request_id, support_user):
-    """Mark a pending_assignment request as delivered and reserve a voucher.
-    Returns a status string: 'ok' | 'missing' | 'empty' | 'already'."""
+    """Give an approved request its voucher and mark it delivered.
+    Returns 'ok' | 'missing' | 'already' | 'not_approved'."""
     def _do(data):
         requests = data.get('requests') or {}
         req = None
@@ -2356,15 +2459,11 @@ def assign_voucher(request_id, support_user):
         if req.get('voucher'):
             return 'already'
 
-        try:
-            entry = reserve_voucher(req.get('phrasePool'))
-        except PoolEmptyError:
-            req['status'] = 'pending_assignment'
-            req['updatedAt'] = utcnow()
-            return 'empty'
+        if req.get('status') not in ('approved', 'pending_assignment'):
+            return 'not_approved'
 
         owner_profile = _get_user_profile(data, str(req.get('userId')))
-        entry.update({
+        entry = issue_voucher(req.get('phrasePool') or req.get('packageKey'), {
             'ownerId': str(req.get('userId')),
             'ownerName': ('%s %s' % (owner_profile.get('firstName') or '',
                                      owner_profile.get('lastName') or '')).strip(),
@@ -2378,7 +2477,6 @@ def assign_voucher(request_id, support_user):
             'assignedBy': str(support_user.get('id')),
             'requestId': req.get('requestId'),
         })
-        record_voucher_assignment(entry)
         req['voucher'] = {
             'phrase': entry.get('phrase'),
             'extra': entry.get('extra', ''),
@@ -2393,6 +2491,16 @@ def assign_voucher(request_id, support_user):
     return mutate_json(USERS_FILE, default_users(), _do)
 
 
+def resend_unreviewed(admin_id, limit=10):
+    """Show requests nobody has approved or rejected yet, in case an alert was missed."""
+    requests = read_json(USERS_FILE, default_users()).get('requests') or {}
+    waiting = [req for req in requests.values() if req.get('status') == 'pending']
+    waiting.sort(key=lambda req: str(req.get('createdAt') or ''))
+    send_message(admin_id, 'Requests waiting for your review: %d' % len(waiting))
+    for req in waiting[:limit]:
+        notify_admin(req)
+
+
 def send_pending_summary(support_user):
     """Send the list of approved purchases that still need a voucher."""
     def _collect(data):
@@ -2402,7 +2510,7 @@ def send_pending_summary(support_user):
                 pending.append(req)
         return pending
 
-    pending = mutate_json(USERS_FILE, default_users(), _collect)
+    pending = _collect(read_json(USERS_FILE, default_users()))
     keyboard = {'inline_keyboard': []}
     for req in pending:
         keyboard['inline_keyboard'].append([{
@@ -2417,6 +2525,39 @@ def send_pending_summary(support_user):
 # ---------------------------------------------------------------------------
 # Update handlers
 # ---------------------------------------------------------------------------
+
+
+def _price_cents(text):
+    cents = round(float(text) * 100)
+    if cents <= 0:
+        raise ValueError('price must be above zero')
+    return cents
+
+
+def _verify_owner_phone(user_id, number):
+    """Attach a now-verified phone to purchases that were made with an unverified one.
+
+    Returns True when something was updated."""
+    def _requests(data):
+        fixed = []
+        for req in (data.get('requests') or {}).values():
+            if (str(req.get('userId')) == str(user_id) and req.get('status') != 'rejected'
+                    and not (req.get('phone') or {}).get('verified')):
+                req['phone'] = {'number': number, 'verified': True}
+                fixed.append(req.get('requestId'))
+        return fixed
+
+    fixed = mutate_json(USERS_FILE, default_users(), _requests)
+    if not fixed:
+        return False
+
+    def _vouchers(data):
+        for entry in (data.get('issued') or {}).values():
+            if entry.get('requestId') in fixed and not entry.get('redeemed'):
+                entry.update({'phone': number, 'phoneVerified': True})
+
+    mutate_json(VOUCHERS_FILE, default_vouchers(), _vouchers)
+    return True
 
 
 def handle_message(update):
@@ -2440,6 +2581,8 @@ def handle_message(update):
         return True
 
     if text == '/pending' and can_assign_vouchers(chat_id):
+        if is_admin(chat_id):
+            resend_unreviewed(chat_id)
         send_pending_summary(user or {'id': chat_id})
         return True
 
@@ -2472,7 +2615,7 @@ def handle_message(update):
                 return True
             key, label, price_str = parts[0], parts[1], parts[2]
             try:
-                price_cents = int(float(price_str) * 100)
+                price_cents = _price_cents(price_str)
             except ValueError:
                 send_message(chat_id, 'Invalid price amount.')
                 return True
@@ -2496,20 +2639,12 @@ def handle_message(update):
                 return True
             key, price_str = parts[1].strip(), parts[2].strip()
             try:
-                price_cents = int(float(price_str) * 100)
+                price_cents = _price_cents(price_str)
             except ValueError:
                 send_message(chat_id, 'Invalid price amount.')
                 return True
-            pkgs = load_packages()
-            found = False
-            for p in pkgs:
-                if p['key'] == key:
-                    p['priceCents'] = price_cents
-                    found = True
-                    break
-            if found:
-                save_packages(pkgs)
-                send_message(chat_id, '✅ Price for package *%s* updated to %s ETB.' % (key, price_str), parse_mode='Markdown')
+            if set_product_price(key, price_cents):
+                send_message(chat_id, '✅ Price for *%s* updated to %s ETB.' % (escape_md(key), price_str), parse_mode='Markdown')
             else:
                 send_message(chat_id, 'Package key not found.')
             return True
@@ -2532,16 +2667,11 @@ def handle_message(update):
                 return True
             pool_key = parts[1].strip()
             codes = [c.strip() for c in parts[2:] if c.strip()]
-            def _mutate_vouchers(data):
-                pkgs_store = data.setdefault('packages', {})
-                pool_store = pkgs_store.setdefault(pool_key, {'phrases': [], 'issued': {}})
-                phrases = pool_store.setdefault('phrases', [])
-                for code in codes:
-                    if code not in phrases:
-                        phrases.append(code)
-                return len(codes)
-            count = mutate_json(VOUCHERS_FILE, default_vouchers(), _mutate_vouchers)
-            send_message(chat_id, '✅ Added %d voucher(s) to pool *%s*.' % (count, pool_key), parse_mode='Markdown')
+            cfg = get_product_config(pool_key)
+            if cfg:
+                pool_key = cfg['phrasePool']
+            count = add_vouchers(pool_key, codes)
+            send_message(chat_id, '✅ Added %d voucher(s) to pool *%s*.' % (count, escape_md(pool_key)), parse_mode='Markdown')
             return True
 
     if text.startswith('/revokeaccess ') and is_admin(chat_id):
@@ -2560,7 +2690,10 @@ def handle_message(update):
             send_message(chat_id, 'Entitlement not found.')
         return True
 
-    if text in ('/start', '/buy'):
+    command, _, argument = text.strip().partition(' ')
+    if command.split('@')[0] in ('/start', '/buy'):
+        if argument.strip().upper().startswith('TH-'):
+            return start_with_reference(user, chat_id, argument.strip())
         draft = _new_draft(chat_id)
         _save_draft(chat_id, draft)
         send_message(chat_id, get_msg(chat_id, 'lang_select'), reply_markup=build_language_keyboard())
@@ -2576,11 +2709,13 @@ def handle_message(update):
             else:
                 txt, kb = build_approved_message(package_label, voucher.get('phrase'), user_id=chat_id, phone_number=voucher.get('phone'))
                 send_message(chat_id, txt, parse_mode='Markdown', reply_markup=kb)
+                if not voucher.get('phoneVerified'):
+                    send_message(chat_id, get_msg(chat_id, 'invalid_phone'), reply_markup=build_phone_share_keyboard(chat_id))
         else:
             send_message(chat_id, get_msg(chat_id, 'no_voucher'))
         return True
 
-    if text == '/diag':
+    if text == '/diag' and is_admin(chat_id):
         def _collect(data):
             requests = data.get('requests') or {}
             statuses = [req.get('status') for req in requests.values()]
@@ -2592,7 +2727,7 @@ def handle_message(update):
             ]
             return len(requests), statuses, latest, drafts
 
-        total, statuses, latest, drafts = mutate_json(USERS_FILE, default_users(), _collect)
+        total, statuses, latest, drafts = _collect(read_json(USERS_FILE, default_users()))
         lines = [
             'Diag',
             'your chat id: %s' % chat_id,
@@ -2636,7 +2771,7 @@ def handle_message(update):
         elif admin_step == 'addpkg_price':
             price_str = text.strip()
             try:
-                price_cents = int(float(price_str) * 100)
+                price_cents = _price_cents(price_str)
             except ValueError:
                 send_message(chat_id, '⚠️ Invalid price amount. Please enter a valid number (e.g. `300`):', parse_mode='Markdown')
                 return True
@@ -2672,6 +2807,22 @@ def handle_message(update):
     return True
 
 
+def start_with_reference(user, chat_id, reference):
+    """Open an order made in the app: its Buy button links to /start TH-XXXXX."""
+    user_id = user.get('id') or chat_id
+    purchase = get_purchase_by_reference(reference)
+    if purchase:
+        profile = (read_json(USERS_FILE, default_users()).get('users') or {}).get(str(user_id)) or {}
+        if not profile.get('language') and purchase.get('language'):
+            set_user_lang(user_id, purchase['language'])
+        _, message, keyboard = _start_from_purchase(user_id, purchase)
+    else:
+        _save_draft(user_id, _new_draft(user_id))
+        message, keyboard = get_msg(user_id, 'invalid_ref', reference[:20]), build_package_keyboard()
+    send_message(chat_id, message, reply_markup=keyboard)
+    return True
+
+
 def handle_contact(update):
     message = update.get('message') or {}
     contact = message.get('contact') or {}
@@ -2686,9 +2837,17 @@ def handle_contact(update):
         send_message(chat_id, get_msg(chat_id, 'invalid_phone'), reply_markup=build_phone_share_keyboard(chat_id))
         return False
 
+    if str(contact.get('user_id') or '') != str(user.get('id')):
+        send_message(chat_id, get_msg(chat_id, 'not_your_phone'), reply_markup=build_phone_share_keyboard(chat_id))
+        return True
+
+    number = normalize_phone(number)
+    updated = _verify_owner_phone(chat_id, number)
     draft = _get_draft(chat_id) or _new_draft(chat_id)
     if draft.get('step') != 'phone':
-        return False
+        if updated:
+            send_message(chat_id, get_msg(chat_id, 'phone_saved'))
+        return updated
 
     draft.update({
         'phone': {'number': number, 'verified': True},
@@ -2720,6 +2879,8 @@ def handle_callback(update):
 
     if data.startswith('lang:'):
         lang_code = data.split(':', 1)[1]
+        if lang_code not in LANGUAGES:
+            lang_code = 'en'
         set_user_lang(user.get('id'), lang_code)
         answer_callback_query(callback_id, 'Language updated')
         if message_id:
@@ -2746,8 +2907,9 @@ def handle_callback(update):
         answer_callback_query(callback_id, 'Purchase reference confirmed')
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
-        handle_draft_step(user, 'confirm_ref:' + ref)
-        send_message(chat_id, get_msg(user.get('id'), 'share_phone_btn'), reply_markup=build_phone_share_keyboard(user.get('id')))
+        draft, text, keyboard = handle_draft_step(user, 'confirm_ref:' + ref)
+        if text:
+            send_message(chat_id, text, reply_markup=keyboard)
         return True
 
     if data == 'cancel_ref':
@@ -2759,7 +2921,11 @@ def handle_callback(update):
         send_message(chat_id, get_msg(user.get('id'), 'cancelled'))
         return True
 
-    if data == 'cat:main':
+    if data in ('cat:freshman', 'cat:university', 'cat:coc'):
+        data = {'cat:freshman': 'package:freshman', 'cat:university': 'package:university-department',
+                'cat:coc': 'package:coc'}[data]
+
+    if data in ('cat:main', 'cat:other'):
         answer_callback_query(callback_id, 'Main Menu')
         if message_id:
             edit_message_text(chat_id, message_id, get_start_message(user.get('id')), reply_markup=build_package_keyboard())
@@ -2771,7 +2937,7 @@ def handle_callback(update):
         stream_name = 'Natural Science' if stream == 'nat' else 'Social Science'
         answer_callback_query(callback_id, stream_name)
         if message_id:
-            edit_message_text(chat_id, message_id, '🎓 *Freshman %s (Year 1)*\nSelect your duration / plan:' % stream_name, parse_mode='Markdown', reply_markup=build_plan_keyboard(prefix))
+            edit_message_text(chat_id, message_id, '🎓 *Freshman %s (Year 1)*\nSelect your duration / plan:' % stream_name, parse_mode='Markdown', reply_markup=build_plan_keyboard(prefix, back='cat:freshman'))
         return True
 
     if data.startswith('univ_yr:'):
@@ -2789,7 +2955,7 @@ def handle_callback(update):
         dept_label = dept_key.replace('_', ' ').title()
         answer_callback_query(callback_id, dept_label)
         if message_id:
-            edit_message_text(chat_id, message_id, '🏛 *%s (Year %s)*\nSelect your duration / plan:' % (dept_label, year), parse_mode='Markdown', reply_markup=build_plan_keyboard(prefix))
+            edit_message_text(chat_id, message_id, '🏛 *%s (Year %s)*\nSelect your duration / plan:' % (dept_label, year), parse_mode='Markdown', reply_markup=build_plan_keyboard(prefix, back='univ_yr:%s' % year))
         return True
 
     if data.startswith('package:'):
@@ -2804,22 +2970,24 @@ def handle_callback(update):
             if message_id:
                 edit_message_text(chat_id, message_id, '🏛 *University Department*\nSelect your Academic Year:', parse_mode='Markdown', reply_markup=build_university_year_keyboard())
             return True
+        if package_key == 'uat':
+            answer_callback_query(callback_id, 'UAT')
+            if message_id:
+                edit_message_text(chat_id, message_id, '📚 *UAT*\nSelect your university:', parse_mode='Markdown', reply_markup=build_uat_keyboard())
+            return True
         if package_key == 'coc':
             answer_callback_query(callback_id, 'COC Exam Preparation')
             if message_id:
                 edit_message_text(chat_id, message_id, '📋 *COC Exam Preparation*\nSelect your exam field:', parse_mode='Markdown', reply_markup=build_coc_keyboard())
             return True
 
-        pcfg = get_product_config(package_key)
-        if pcfg:
-            package = {'key': pcfg['id'], 'label': pcfg['label'], 'priceCents': pcfg['priceCents'], 'currency': pcfg.get('currency', 'ETB')}
-        else:
-            package = get_package_by_key(package_key)
+        package = get_package_by_key(package_key)
         if not package:
             answer_callback_query(callback_id, 'Unknown package')
             return True
-        draft = _get_draft(user.get('id')) or _new_draft(user.get('id'))
-        draft.update({'package': package['key'], 'step': 'phone', 'updatedAt': utcnow()})
+        answer_callback_query(callback_id, package['label'])
+        draft = _new_draft(user.get('id'))
+        draft.update({'package': package['key'], 'step': 'phone'})
         _save_draft(user.get('id'), draft)
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
@@ -2835,6 +3003,7 @@ def handle_callback(update):
             answer_callback_query(callback_id, 'Unknown method')
             return True
         draft = _get_draft(user.get('id')) or _new_draft(user.get('id'))
+        answer_callback_query(callback_id, method['label'])
         if draft.get('step') != 'method':
             return True
         draft.update({'method': method['key'], 'step': 'name', 'updatedAt': utcnow()})
@@ -2846,9 +3015,16 @@ def handle_callback(update):
 
     if data.startswith('approve:') and is_admin(user.get('id')):
         request_id = data.split(':', 1)[1]
-        req = finalize_request(request_id, 'approved', user)
-        if not req:
+        outcome, req = finalize_request(request_id, 'approved', user)
+        if outcome == 'missing':
             answer_callback_query(callback_id, 'Request not found')
+            return True
+        if outcome == 'duplicate':
+            answer_callback_query(callback_id, 'Not approved: this transaction ID already paid for another approved request.', show_alert=True)
+            return True
+        # 'approved' without a voucher means an earlier attempt stopped halfway; finish it.
+        if outcome == 'handled' and req.get('status') != 'approved':
+            answer_callback_query(callback_id, 'Already handled (%s)' % req.get('status'), show_alert=True)
             return True
 
         if message_id:
@@ -2857,16 +3033,11 @@ def handle_callback(update):
 
         result = assign_voucher(request_id, user)
         if result in ('ok', 'already'):
-            req = get_request_by_id(request_id)
-            if req:
-                txt, kb = build_approved_channel_lock_message(req.get('packageLabel'), request_id, user_id=req.get('userId'))
-                send_message(req.get('userId'), txt, parse_mode='Markdown', reply_markup=kb)
+            txt, kb = build_approved_channel_lock_message(req.get('packageLabel'), request_id, user_id=req.get('userId'))
+            send_message(req.get('userId'), txt, parse_mode='Markdown', reply_markup=kb)
             answer_callback_query(callback_id, 'Approved! Telegram channel lock sent to user.')
-        elif result == 'empty':
-            send_message(req.get('userId'), build_approved_pending_voucher_message(req))
-            answer_callback_query(callback_id, 'Approved, but voucher pool is empty')
         else:
-            answer_callback_query(callback_id, 'Request not found')
+            answer_callback_query(callback_id, 'Could not assign a voucher (%s). Send /pending to retry.' % result, show_alert=True)
         return True
 
     if data.startswith('claim_voucher:'):
@@ -2888,12 +3059,24 @@ def handle_callback(update):
         is_member = False
         if res and res.get('ok'):
             status = ((res.get('result') or {}).get('status') or '').lower()
-            if status in ('creator', 'administrator', 'member'):
-                is_member = True
+            is_member = (status in ('creator', 'administrator', 'member')
+                         or (status == 'restricted' and bool((res.get('result') or {}).get('is_member'))))
+        elif not is_admin(user.get('id')):
+            # Telegram only answers this when the bot is an admin of the channel.
+            logger.error('Cannot check membership of %s: %s', channel_name, (res or {}).get('description'))
+            answer_callback_query(callback_id, get_msg(user.get('id'), 'try_later'), show_alert=True)
+            if ADMIN_CHAT_ID:
+                send_message(ADMIN_CHAT_ID, '⚠️ A buyer could not claim their voucher because I cannot check who is in %s. '
+                                            'Make sure this bot is an administrator of the channel.' % channel_name)
+            return True
 
         if is_member or is_admin(user.get('id')):
             user_phone = (req.get('phone') or {}).get('number') or ''
             voucher_phrase = (req.get('voucher') or {}).get('phrase') or ''
+            if not voucher_phrase:
+                send_message(chat_id, build_approved_pending_voucher_message(req))
+                answer_callback_query(callback_id)
+                return True
             txt, kb = build_approved_message(req.get('packageLabel'), voucher_phrase, user_id=current_user_id, phone_number=user_phone)
             if message_id:
                 edit_message_text(chat_id, message_id, txt, reply_markup=kb, parse_mode='Markdown')
@@ -2901,17 +3084,20 @@ def handle_callback(update):
                 send_message(chat_id, txt, reply_markup=kb, parse_mode='Markdown')
             answer_callback_query(callback_id, 'Membership verified! Voucher claimed.')
         else:
-            answer_callback_query(callback_id, '⚠️ Please join @temhiroapp_official first, then tap Check Channel & Claim Voucher again!', show_alert=True)
+            answer_callback_query(callback_id, get_msg(user.get('id'), 'channel_first'), show_alert=True)
         return True
 
     if data.startswith('reject:') and is_admin(user.get('id')):
         request_id = data.split(':', 1)[1]
-        req = finalize_request(request_id, 'rejected', user)
+        outcome, req = finalize_request(request_id, 'rejected', user)
+        if outcome != 'ok':
+            answer_callback_query(callback_id, 'Request not found' if outcome == 'missing'
+                                  else 'Already handled (%s)' % req.get('status'), show_alert=True)
+            return True
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
             send_message(chat_id, '❌ Rejected request `%s`' % request_id, parse_mode='Markdown')
-        if req:
-            send_message(req.get('userId'), build_rejected_message(req))
+        send_message(req.get('userId'), build_rejected_message(req))
         answer_callback_query(callback_id, 'Rejected')
         return True
 
@@ -2926,8 +3112,8 @@ def handle_callback(update):
                 send_message(req.get('userId'), txt, parse_mode='Markdown', reply_markup=kb)
             answer_callback_query(callback_id, 'Voucher assigned and sent')
             send_pending_summary(user)
-        elif result == 'empty':
-            answer_callback_query(callback_id, 'Voucher pool is empty')
+        elif result == 'not_approved':
+            answer_callback_query(callback_id, 'This request is not approved')
         elif result == 'already':
             answer_callback_query(callback_id, 'Already assigned')
         else:
@@ -2953,7 +3139,7 @@ def write_exports_and_send(chat_id):
             by_package.setdefault(req.get('packageKey'), []).append(req)
         return by_package
 
-    by_package = mutate_json(USERS_FILE, default_users(), _collect)
+    by_package = _collect(read_json(USERS_FILE, default_users()))
     written = write_exports(by_package)
     for file_path in written:
         send_document(chat_id, file_path)
@@ -2985,17 +3171,26 @@ def health():
     return jsonify({'ok': True, 'status': 'ok', 'time': utcnow()})
 
 
+def webhook_secret():
+    return hmac.new(TELEGRAM_BOT_TOKEN.encode(), b'telegram-webhook', hashlib.sha256).hexdigest()
+
+
 @app.route('/telegram-webhook', methods=['POST'])
 def telegram_webhook():
+    # Only Telegram knows this secret. Without the check anyone could post an
+    # update that claims to come from the admin.
+    sent = request.headers.get('X-Telegram-Bot-Api-Secret-Token', '')
+    if not TELEGRAM_BOT_TOKEN or not hmac.compare_digest(sent.encode(), webhook_secret().encode()):
+        return jsonify({'ok': False, 'error': 'forbidden'}), 403
+
     update = request.get_json(silent=True) or {}
     if not update:
         return '', 200
 
     update_id = update.get('update_id')
-    if record_update(update_id):
-        return jsonify({'ok': True, 'duplicate': True})
-
     try:
+        if record_update(update_id):
+            return jsonify({'ok': True, 'duplicate': True})
         if handle_callback(update) or handle_message(update) or handle_contact(update):
             pass
         return jsonify({'ok': True})
@@ -3045,6 +3240,9 @@ def create_purchase_api():
     if not product_id:
         return jsonify({'success': False, 'error': 'MISSING_PRODUCT_ID'}), 400
 
+    if not rate_limit_redeem('purchase-ip:' + _client_ip(), ANDROID_IP_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
+        return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
+
     cfg = get_product_config(product_id)
     if not cfg:
         return jsonify({'success': False, 'error': 'INVALID_PRODUCT_ID'}), 400
@@ -3055,9 +3253,9 @@ def create_purchase_api():
         return jsonify({
             'success': True,
             'purchaseReference': ref,
-            'purchase': purchase
+            'purchase': public_purchase(purchase)
         }), 200
-    except Exception as exc:
+    except Exception:
         logger.exception('Failed to create purchase request')
         return jsonify({'success': False, 'error': 'SERVER_ERROR'}), 500
 
@@ -3073,8 +3271,35 @@ def get_purchase_api(ref):
         return jsonify({'success': False, 'error': 'NOT_FOUND'}), 404
     return jsonify({
         'success': True,
-        'purchase': purchase
+        'purchase': public_purchase(purchase)
     }), 200
+
+
+@app.route('/api/v1/android/purchase-request', methods=['POST'])
+def android_purchase_request_api():
+    """Register the order the Android app just showed the buyer.
+
+    Body: { "reference": "TH-7F92K", "productId": "...", "language": "am", ... }
+    The app then opens t.me/<bot>?start=<reference>. The price always comes
+    from this server; the amount the app sends is ignored.
+
+    Success: {success, reference, status}
+    """
+    body = request.get_json(silent=True) or {}
+    reference = str(body.get('reference') or '').strip().upper()
+    if not re.match(r'^TH-[A-Z0-9]{5}$', reference):
+        return jsonify({'success': False, 'error': 'BAD_REQUEST'}), 400
+    if not rate_limit_redeem('purchase-ip:' + _client_ip(), ANDROID_IP_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
+        return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
+    product_id = str(body.get('productId') or '')
+    if not get_product_config(product_id):
+        return jsonify({'success': False, 'error': 'INVALID_PRODUCT_ID'}), 400
+
+    ref = create_purchase_request(product_id, reference=reference, language=body.get('language'))
+    if ref is None:
+        return jsonify({'success': False, 'error': 'REFERENCE_TAKEN'}), 409
+    return jsonify({'success': True, 'reference': ref,
+                    'status': get_purchase_by_reference(ref).get('status')}), 200
 
 
 def _authenticate(body):
@@ -3119,7 +3344,7 @@ def auth_login_api():
         'ok': True,
         'userId': user['id'],
         'authToken': token,
-        'expiresAt': utcnow(),
+        'expiresAt': utcnow(offset_seconds=AUTH_TOKEN_TTL_SECONDS),
     }), 200
 
 
@@ -3254,10 +3479,10 @@ def _android_activate_error(message):
 
 
 def _client_ip():
-    forwarded = request.headers.get('X-Forwarded-For', '')
-    if forwarded:
-        return forwarded.split(',')[0].strip()
-    return request.remote_addr or 'unknown'
+    # Callers can put anything at the start of X-Forwarded-For. X-Real-IP and
+    # the last forwarded entry are written by the hosting proxy itself.
+    forwarded = request.headers.get('X-Forwarded-For', '').split(',')[-1].strip()
+    return request.headers.get('X-Real-IP', '').strip() or forwarded or request.remote_addr or 'unknown'
 
 
 @app.route('/api/v1/android/activate', methods=['POST'])
@@ -3271,7 +3496,8 @@ def android_activate_api():
     REDEEMED atomically, an entitlement is created, and an app access token
     is returned.
 
-    Success:  {success, accessToken, package: {id, name}}
+    Success:  {success, accessToken, package: {id, productId, name}}
+    `id` is the package name the app uses; `productId` is exactly what was bought.
     Errors:   {success: false, error: INVALID_CODE|PHONE_MISMATCH|...}
     """
     if request.mimetype not in ('application/json', 'text/json'):
@@ -3291,7 +3517,7 @@ def android_activate_api():
         return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
     if not rate_limit_redeem('android-code:' + phrase, ANDROID_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
         return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
-    if not rate_limit_redeem('android-ip:' + ip, ANDROID_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
+    if not rate_limit_redeem('android-ip:' + ip, ANDROID_IP_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
         return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
 
     logger.info('Android activation attempt phone=%s code_len=%d ip=%s', mask_phone(phone), len(phrase), ip)
@@ -3307,7 +3533,8 @@ def android_activate_api():
         'success': True,
         'accessToken': token,
         'package': {
-            'id': result.get('packageKey'),
+            'id': app_package_id(result.get('packageKey')),
+            'productId': result.get('packageKey'),
             'name': result.get('packageLabel'),
         },
     }), 200
@@ -3344,7 +3571,8 @@ def android_entitlement_api():
     return jsonify({
         'success': True,
         'package': {
-            'id': entitlement.get('packageKey'),
+            'id': app_package_id(entitlement.get('packageKey')),
+            'productId': entitlement.get('packageKey'),
             'name': entitlement.get('packageLabel'),
         },
         'entitlement': {
@@ -3373,6 +3601,7 @@ def register_webhook():
     payload = {
         'url': webhook_url,
         'allowed_updates': allowed,
+        'secret_token': webhook_secret(),
         'drop_pending_updates': False,
     }
     result = tg_call('setWebhook', data=payload)
