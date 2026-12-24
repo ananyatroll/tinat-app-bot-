@@ -229,6 +229,26 @@ class Buying(BotTestCase):
             self.assertEqual(res.status_code, 200, res.get_json())
             f.RATE_LIMIT.clear()
 
+    def test_lost_reply_can_be_retried_but_a_used_code_stays_used(self):
+        req = self.buy(txid='FT26222RRR1')
+        self.tap('approve:' + req['requestId'], ADMIN)
+        code = self.code_for(req)
+        first = self.activate('0911111111', code).get_json()
+        again = self.activate('0911111111', code)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.get_json()['package'], first['package'])
+        self.assertEqual(len(f.read_json(f.ENTITLEMENTS_FILE, {})['entitlements']), 1)
+        self.assertEqual(self.activate('0922222222', code).get_json()['error'], 'ALREADY_REDEEMED')
+
+        def _age(data):
+            data['issued'][code]['redeemedAt'] = f.utcnow(offset_seconds=-f.ACTIVATION_RETRY_SECONDS - 1)
+        f.mutate_json(f.VOUCHERS_FILE, f.default_vouchers(), _age)
+        self.assertEqual(self.activate('0911111111', code).get_json()['error'], 'ALREADY_REDEEMED')
+
+    def test_errors_are_always_json(self):
+        res = self.client.get('/api/v1/android/nothing-here')
+        self.assertEqual((res.status_code, res.get_json()['error']), (404, 'NOT_FOUND'))
+
     def test_app_gets_its_own_package_names(self):
         expected = {'euee-prep': 'euee_natural', 'euee_social': 'euee_social', 'exit-exam': 'exit_exam', 'uat_all': 'aau_uat',
                     'uat_aastu_astu': 'uat_aastu_astu', 'university_economics_y3_sem2': 'department',

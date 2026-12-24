@@ -2069,6 +2069,27 @@ def redeem_code(owner_id, phrase, device_id=''):
     return entitlement
 
 
+# If the reply to the app is lost on the way (bad gateway, dropped connection),
+# the student's next tap must work instead of saying the code is already used.
+ACTIVATION_RETRY_SECONDS = 10 * 60
+ACTIVATION_MAX_RETRIES = 3
+
+
+def _is_activation_retry(entry, phone_digits):
+    """True when the same phone repeats an app activation that just succeeded."""
+    if entry.get('revoked') or entry.get('activatedBy') != 'android' or not entry.get('entitlementId'):
+        return False
+    if entry.get('redeemedByPhone') != phone_digits:
+        return False
+    if int(entry.get('activationRetries') or 0) >= ACTIVATION_MAX_RETRIES:
+        return False
+    try:
+        redeemed_at = datetime.fromisoformat(str(entry.get('redeemedAt')).replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - redeemed_at < timedelta(seconds=ACTIVATION_RETRY_SECONDS)
+
+
 def activate_voucher(phone, phrase):
     """Atomically activate a voucher by verified phone + redeem code.
 
@@ -2095,6 +2116,21 @@ def activate_voucher(phone, phrase):
         phrase = phrase.upper()
     request = get_request_by_id((issued_now.get(phrase) or {}).get('requestId'))
 
+    def _entitlement(entry):
+        return {
+            'entitlementId': entry['entitlementId'],
+            'ownerId': str(entry.get('ownerId') or (request or {}).get('userId') or ''),
+            'phone': phone_digits,
+            'phrase': entry.get('phrase'),
+            'packageKey': entry.get('packageKey'),
+            'packageLabel': entry.get('packageLabel'),
+            'entitlements': get_product_entitlements(entry.get('packageKey')),
+            'assignedAt': entry.get('assignedAt'),
+            'redeemedAt': entry['redeemedAt'],
+            'activatedBy': 'android',
+            'requestId': entry.get('requestId'),
+        }
+
     def _activate(data):
         issued = data.setdefault('issued', {})
         entry = issued.get(phrase)
@@ -2103,7 +2139,10 @@ def activate_voucher(phone, phrase):
 
         status = normalize_voucher_status(entry)
         if status == 'redeemed':
-            return {'error': 'Voucher already redeemed'}
+            if not _is_activation_retry(entry, phone_digits):
+                return {'error': 'Voucher already redeemed'}
+            entry['activationRetries'] = int(entry.get('activationRetries') or 0) + 1
+            return _entitlement(entry)
         if entry.get('revoked'):
             return {'error': 'Voucher was revoked'}
         if status != 'assigned':
@@ -2133,23 +2172,8 @@ def activate_voucher(phone, phrase):
         entry['status'] = 'redeemed'
         entry['redeemedByPhone'] = phone_digits
         entry['activatedBy'] = 'android'
-
-        pkg_key = entry.get('packageKey')
-        entitlements = get_product_entitlements(pkg_key)
-        entitlement = {
-            'entitlementId': random_id(16),
-            'ownerId': str(entry.get('ownerId') or (request or {}).get('userId') or ''),
-            'phone': phone_digits,
-            'phrase': entry.get('phrase'),
-            'packageKey': pkg_key,
-            'packageLabel': entry.get('packageLabel'),
-            'entitlements': entitlements,
-            'assignedAt': entry.get('assignedAt'),
-            'redeemedAt': entry['redeemedAt'],
-            'activatedBy': 'android',
-            'requestId': entry.get('requestId'),
-        }
-        return entitlement
+        entry['entitlementId'] = random_id(16)
+        return _entitlement(entry)
 
     result = mutate_json(VOUCHERS_FILE, default_vouchers(), _activate)
     if isinstance(result, dict) and 'error' in result:
@@ -3449,6 +3473,16 @@ def index():
         'webhook_path': '/telegram-webhook',
         'redeem_path': '/api/v1/vouchers/redeem',
     })
+
+
+@app.errorhandler(404)
+@app.errorhandler(405)
+@app.errorhandler(500)
+def json_error(exc):
+    """The app can only read JSON, so never answer it with an HTML error page."""
+    code = getattr(exc, 'code', None) or 500
+    names = {404: 'NOT_FOUND', 405: 'METHOD_NOT_ALLOWED'}
+    return jsonify({'success': False, 'error': names.get(code, 'SERVER_ERROR')}), code
 
 
 @app.route('/health')
