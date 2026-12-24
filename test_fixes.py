@@ -250,7 +250,7 @@ class Buying(BotTestCase):
         self.assertEqual(self.client.post('/api/v1/android/purchase-request', json=dict(order, productId='uat')).status_code, 409)
         self.say('/start TH-7F92K')
         self.assertIn('Exit Exam', self.texts()[0])
-        self.assertIn('300.00 ETB', self.texts()[0])
+        self.assertIn('300 ETB', self.texts()[0])
         self.assertEqual(f.get_user_lang(BUYER), 'am')
         self.tap('confirm_ref:TH-7F92K')
         self.assertIn('Exit Exam', self.texts()[0])
@@ -358,7 +358,7 @@ class Admin(BotTestCase):
             self.say('/editprice %s 450' % product, ADMIN)
         self.assertEqual(self.buy()['priceCents'], 45000)
         self.tap('freshman:nat')
-        self.assertIn('450.00', json.dumps(self.sent))
+        self.assertIn('450 ETB', json.dumps(self.sent))
         self.say('/editprice exit-exam -5', ADMIN)
         self.assertEqual(f.get_product_price('exit-exam'), 45000)
 
@@ -402,6 +402,78 @@ class Admin(BotTestCase):
         book = load_workbook(paths[-1])
         self.assertEqual([c.value for c in book['Summary'][2]], ['Exit Exam', 1, 1, 0, 0])
         self.assertEqual([c.value for c in book['Total Sales'][3]][-1], 300)
+
+
+class BuyerExperience(BotTestCase):
+    def to_pay_step(self, method='telebirr'):
+        self.tap('package:exit-exam')
+        self.share('+251911111111')
+        self.tap('method:' + method)
+
+    def step(self):
+        return f._get_draft(BUYER).get('step')
+
+    def test_buyer_is_told_where_to_pay_and_can_change_method(self):
+        for method in ('cbe', 'telebirr'):
+            self.to_pay_step(method)
+            self.assertIn(f.PAYMENT_ACCOUNTS[method]['number'], self.texts()[0])
+            self.assertIn('300 ETB', self.texts()[0])
+            self.assertIn('copy_text', json.dumps(self.sent))
+            self.tap('change_method')
+            self.assertEqual(self.step(), 'method')
+
+    def test_whole_sms_is_accepted_and_telebirr_id_is_not_asked(self):
+        self.to_pay_step()
+        self.say('https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD')
+        self.assertEqual(self.step(), 'name')
+        self.say('Abebe Kebede')
+        self.say('Dear Abebe, you paid ETB 300. https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD.')
+        req = f._latest_request_for_user(json.loads(read_file(f.USERS_FILE))['requests'], BUYER)
+        self.assertEqual((req['transactionId'], req['status']), ('DG12AB34CD', 'pending'))
+
+        # The same payment cannot be sent twice, also when the ID comes from the link.
+        self.to_pay_step()
+        self.say('Abebe Kebede')
+        self.say('https://transactioninfo.ethiotelecom.et/receipt/dg12ab34cd')
+        self.assertEqual(self.step(), 'link')
+        self.assertEqual(len(json.loads(read_file(f.USERS_FILE))['requests']), 1)
+
+    def test_status_is_always_answered(self):
+        self.say('/myaccess')
+        self.assertEqual(self.texts(), [f.MESSAGES['en']['no_voucher']])
+        req = self.buy()
+        for text in ('/myaccess', 'hello?'):
+            self.say(text)
+            self.assertIn(req['requestId'], self.texts()[0])
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.say('hello?')
+        self.assertIn(self.code_for(req), self.texts()[0])
+
+    def test_rejected_buyer_sees_it_in_myaccess(self):
+        req = self.buy()
+        self.tap('reject:' + req['requestId'], ADMIN)
+        self.say('/myaccess')
+        self.assertEqual(self.texts(), [f.build_rejected_message(req)])
+
+    def test_no_message_is_left_without_an_answer(self):
+        for text in ('/help', '/cancel', '/language', '/nonsense', 'hi'):
+            self.say(text)
+            self.assertTrue(self.texts(), text)
+        self.to_pay_step()
+        self.say('Abebe Kebede')
+        self.sent.clear()
+        self.dispatch({'message': {'chat': {'id': BUYER}, 'from': {'id': BUYER}, 'photo': [{'file_id': 'x'}]}})
+        self.assertIn('receipt', self.texts()[0])
+
+    def test_language_is_asked_once_and_changing_it_keeps_the_order(self):
+        self.say('/start')
+        self.tap('lang:am')
+        self.say('/start')
+        self.assertEqual(self.texts(), [f.MESSAGES['am']['start']])
+        self.to_pay_step()
+        self.tap('lang:en')
+        self.assertEqual(self.step(), 'name')
+        self.assertIn(f.PAYMENT_ACCOUNTS['telebirr']['number'], self.texts()[0])
 
 
 class Api(BotTestCase):

@@ -73,6 +73,7 @@ Notes:
 
 ## Environment variables
 
+- `CBE_ACCOUNT`, `TELEBIRR_NUMBER`, `PAYMENT_ACCOUNT_NAME`: where buyers are told to pay. Only needed to change the defaults in `flask_app.py`. The app shows the same accounts, so change `PaymentVerificationScreen.kt` too.
 - `COC_ON_SALE`: set to `true` to sell COC again. It is off because the app has no COC lessons yet. Also change `COC_ON_SALE` in the app's `ProductCatalog.kt`
 - `BOT_TOKEN`: your Telegram bot token from BotFather
 - `ADMIN_CHAT_ID`: your Telegram numeric user ID or group chat ID that should receive approval requests

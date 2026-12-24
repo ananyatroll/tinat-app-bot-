@@ -115,6 +115,19 @@ def verify_bot_token():
     return True
 
 
+def publish_commands():
+    """Fill Telegram's menu button, so buyers do not have to remember commands."""
+    result = flask_app.tg_call('setMyCommands', json={'commands': [
+        {'command': 'start', 'description': 'Buy a package'},
+        {'command': 'myaccess', 'description': 'My code and payment status'},
+        {'command': 'language', 'description': 'ቋንቋ / Afaan / Luqad / Language'},
+        {'command': 'help', 'description': 'How it works'},
+        {'command': 'cancel', 'description': 'Stop and start again'},
+    ]})
+    if not result or not result.get('ok'):
+        flask_app.logger.warning('Could not set the command menu; continuing anyway.')
+
+
 def log_storage_paths():
     flask_app.logger.info('DATA_DIR: %s', flask_app.DATA_DIR)
     for label in ('USERS_FILE', 'VOUCHERS_FILE', 'ENTITLEMENTS_FILE',
@@ -205,6 +218,7 @@ def main():
     try:
         if not verify_bot_token():
             raise RuntimeError('BOT_TOKEN check failed; refusing to poll.')
+        publish_commands()
         poll_forever()
     except KeyboardInterrupt:
         flask_app.logger.info('Stopped by user.')
