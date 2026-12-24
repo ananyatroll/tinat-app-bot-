@@ -70,11 +70,10 @@ Notes:
   polling won't hit a 409 conflict.
 - `wsgi.py` still exists for PythonAnywhere reference but no longer registers
   the webhook.
-- **Do not run `bot.js` or `redeem-server.js`.** They are the old Node.js
-  version and do not have the security fixes made in `flask_app.py`.
 
 ## Environment variables
 
+- `COC_ON_SALE`: set to `true` to sell COC again. It is off because the app has no COC lessons yet. Also change `COC_ON_SALE` in the app's `ProductCatalog.kt`
 - `BOT_TOKEN`: your Telegram bot token from BotFather
 - `ADMIN_CHAT_ID`: your Telegram numeric user ID or group chat ID that should receive approval requests
 - `SUPPORT_CHAT_ID`: Telegram numeric user ID of the support operator who assigns vouchers. Leave empty to let the admin act as support too. The support account must press `/start` on the bot first.

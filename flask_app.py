@@ -104,6 +104,8 @@ ACCESS_TOKEN_TTL_SECONDS = int(os.environ.get('ACCESS_TOKEN_TTL_SECONDS', str(36
 ANDROID_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_RATE_LIMIT_MAX', str(REDEEM_RATE_LIMIT_MAX)))
 # Many students share one mobile-network IP, so this limit is much looser than the per-phone one.
 ANDROID_IP_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_IP_RATE_LIMIT_MAX', '60'))
+# COC has no lessons in the app yet. Set COC_ON_SALE=true once it does.
+COC_ON_SALE = os.environ.get('COC_ON_SALE', '').strip().lower() == 'true'
 ANDROID_RATE_LIMIT_WINDOW_MS = int(os.environ.get('ANDROID_RATE_LIMIT_WINDOW_MS', str(REDEEM_RATE_LIMIT_WINDOW_MS)))
 
 logging.basicConfig(
@@ -925,6 +927,12 @@ def get_product_config(product_id):
     return cfg
 
 
+def is_on_sale(product_id):
+    """False for products that must not be sold yet. Codes already sold still work."""
+    key = str(product_id or '')
+    return COC_ON_SALE or not (key == 'coc' or key.startswith('coc_'))
+
+
 def get_product_price(product_id):
     cfg = get_product_config(product_id)
     return cfg['priceCents'] if cfg else None
@@ -1152,6 +1160,7 @@ LANGUAGES = {
 
 MESSAGES = {
     'en': {
+        'not_on_sale': '%s is not ready yet, so it is not on sale. Please do not pay for it. You can choose another package:',
         'invalid_ref': 'I could not find purchase reference %s. Please choose your package from the menu instead:',
         'already_redeemed_ref': 'This purchase reference has already been used. Send /myaccess to see your code, or /start to buy another package.',
         'ref_summary': 'Your order from the app:\n\nPackage: %s\nPrice: %s\n\nIs this correct?',
@@ -1190,6 +1199,10 @@ MESSAGES = {
         'approved_pending_pool': 'Your payment for %s was approved! Our support team is assigning your voucher phrase shortly (Request ID: %s).',
     },
     'am': {
+        'not_on_sale': '%s ገና ስላልተዘጋጀ ለሽያጭ አልቀረበም። እባክዎ ለዚህ ክፍያ አይፈጽሙ። ሌላ ፓኬጅ መምረጥ ይችላሉ:',
+        'phone_saved': 'እናመሰግናለን፣ ስልክ ቁጥርዎ ተረጋግጧል። በመተግበሪያው ውስጥ ይህን ቁጥር ከኮድዎ ጋር ይጠቀሙ። ኮድዎን ለማየት /myaccess ይላኩ።',
+        'channel_first': 'እባክዎ መጀመሪያ @temhiroapp_official ይቀላቀሉ፣ ከዚያ ቁልፉን እንደገና ይጫኑ።',
+        'try_later': 'የቻናል አባልነትዎን አሁን ማረጋገጥ አልቻልንም። እባክዎ ከጥቂት ደቂቃዎች በኋላ እንደገና ይሞክሩ።',
         'invalid_ref': 'የግዢ መለያ %s አልተገኘም። እባክዎ ፓኬጅዎን ከዝርዝሩ ይምረጡ:',
         'already_redeemed_ref': 'ይህ የግዢ መለያ ቀደም ሲል ጥቅም ላይ ውሏል። ኮድዎን ለማየት /myaccess፣ ሌላ ፓኬጅ ለመግዛት /start ይላኩ።',
         'ref_summary': 'ከመተግበሪያው ያዘዙት:\n\nፓኬጅ: %s\nዋጋ: %s\n\nትክክል ነው?',
@@ -1225,6 +1238,14 @@ MESSAGES = {
         'approved_pending_pool': 'ለ %s ያደረጉት ክፍያ ጸድቋል! የድጋፍ ቡድናችን የመቤዠያ ኮድዎን በቅርቡ ይልካል (ጥያቄ መለያ: %s)።',
     },
     'om': {
+        'not_on_sale': '%s ammatti hin qophoofne, kanaaf hin gurguramu. Maaloo kanaaf hin kafalinaa. Paakeejii biraa filachuu dandeessu:',
+        'already_redeemed_ref': 'Lakkoofsi bittaa kun duraan itti fayyadamameera. Koodii keessan ilaaluuf /myaccess, paakeejii biraa bituuf /start ergaa.',
+        'ref_summary': 'Ajaja keessan kan appii irraa:\n\nPaakeejii: %s\nGatii: %s\n\nKun sirriidhaa?',
+        'not_your_phone': 'Kun lakkoofsa bilbilaa herrega Telegram kanaa miti. Maaloo lakkoofsa keessan qooduuf mallattoo "Lakkoofsa Bilbilaa Qoodaa" jedhu tuqaa.',
+        'duplicate_txid': "Lakkoofsi kaffaltii kun bittaa biraaf itti fayyadamameera. Maaloo mirkaneessaatii isa sirrii ergaa. Dogoggora yoo ta'e deeggarsa qunnamaa.",
+        'phone_saved': "Galatoomaa, lakkoofsi bilbila keessanii mirkanaa'eera. Appii keessatti lakkoofsa kana koodii keessan wajjin fayyadamaa. Koodii keessan ilaaluuf /myaccess ergaa.",
+        'channel_first': "Maaloo dura @temhiroapp_official seenaa, sana booda mallattoo sana irra deebi'aa tuqaa.",
+        'try_later': "Amma miseensummaa chaanaalii keessan mirkaneessuu hin dandeenye. Maaloo daqiiqaa muraasa booda irra deebi'aa yaalaa.",
         'invalid_ref': 'Lakkoofsi bittaa %s hin argamne. Maaloo paakeejii keessan tarree keessaa filadhaa:',
         'btn_confirm_ref': '✅ Eeyyee, itti fufi',
         'btn_cancel_ref': '❌ Haqi',
@@ -1256,6 +1277,15 @@ MESSAGES = {
         'approved_pending_pool': 'Kafaltiin keessan %s faana mirkanaa\'eera! Gareen deeggarsaa keenya dhiyootti koodii ergaa (ID Gaaffii: %s).',
     },
     'so': {
+        'not_on_sale': '%s weli diyaar ma aha, sidaas darteed lama iibiyo. Fadlan ha bixin lacagteeda. Waxaad dooran kartaa xirmo kale:',
+        'invalid_ref': 'Lama helin tixraaca iibsiga %s. Fadlan xirmadaada ka dooro liiska:',
+        'already_redeemed_ref': 'Tixraacan iibsiga hore ayaa loo isticmaalay. Soo dir /myaccess si aad u aragto koodkaaga, ama /start si aad u iibsato xirmo kale.',
+        'ref_summary': 'Dalabkaaga app-ka:\n\nXirmo: %s\nQiimaha: %s\n\nMa sax baa?',
+        'not_your_phone': 'Kani ma aha nambarka telefonka ee akoonkan Telegram. Fadlan taabo batoonka "La Wadaag Nambarka Telefonka" si aad u wadaagto nambarkaaga.',
+        'duplicate_txid': 'ID-gan lacag bixinta hore ayaa loogu isticmaalay iibsi kale. Fadlan hubi oo soo dir midka saxda ah. Haddii ay qalad tahay, la xiriir taageerada.',
+        'phone_saved': 'Mahadsanid, nambarkaaga telefonka waa la xaqiijiyay. App-ka gudihiisa ku isticmaal nambarkan iyo koodkaaga. Soo dir /myaccess si aad u aragto koodkaaga.',
+        'channel_first': 'Fadlan marka hore ku biir @temhiroapp_official, dabadeed mar kale taabo batoonka.',
+        'try_later': 'Hadda ma xaqiijin karno xubinnimadaada kanaalka. Fadlan isku day mar kale dhowr daqiiqo kadib.',
         'btn_confirm_ref': '✅ Haa, sii wad',
         'btn_cancel_ref': '❌ Jooji',
         'lang_select': 'Fadlan dooro luqadda aad doorbideyso:',
@@ -1286,6 +1316,15 @@ MESSAGES = {
         'approved_pending_pool': 'Lacag bixintaada ee %s waa la ansixiyay! Kooxda taageerada waxay kuu soo diri doonaan koodka voucher-ka dhowaan (ID Request: %s).',
     },
     'ti': {
+        'not_on_sale': '%s ገና ስለዘይተዳለወ ንመሸጣ ኣይቀረበን። በጃኹም ንዕኡ ኣይትኽፈሉ። ካልእ ፓኬጅ ክትመርጹ ትኽእሉ ኢኹም:',
+        'invalid_ref': 'መለለዪ ዕድጊ %s ኣይተረኽበን። በጃኹም ፓኬጅኩም ካብቲ ዝርዝር ምረጹ:',
+        'already_redeemed_ref': 'እዚ መለለዪ ዕድጊ ኣቐዲሙ ተጠቒምሉ እዩ። ኮድኩም ንምርኣይ /myaccess፣ ካልእ ፓኬጅ ንምዕዳግ /start ልኣኹ።',
+        'ref_summary': 'ካብ መተግበሪ ዝኣዘዝክምዎ:\n\nፓኬጅ: %s\nዋጋ: %s\n\nትኽክል ድዩ?',
+        'not_your_phone': 'እዚ ናይዚ ቴሌግራም ኣካውንት ቁጽሪ ስልኪ ኣይኮነን። በጃኹም ናይ ገዛእ ርእስኹም ቁጽሪ ንምክፋል "ቁጽሪ ስልኺ ኣካፍል" ዝብል መላገቢ ጠውቑ።',
+        'duplicate_txid': 'እዚ መለለዪ ቁጽሪ ክፍሊት ንካልእ ዕድጊ ተጠቒምሉ እዩ። በጃኹም ኣረጋጊጽኩም እቲ ትኽክለኛ ልኣኹ። ጌጋ እንተኾይኑ ንደጋፊ ኣገልግሎት ኣዘራርቡ።',
+        'phone_saved': 'የቐንየልና፣ ቁጽሪ ስልክኹም ተረጋጊጹ ኣሎ። ኣብቲ መተግበሪ እዚ ቁጽሪ ምስ ኮድኩም ተጠቐሙ። ኮድኩም ንምርኣይ /myaccess ልኣኹ።',
+        'channel_first': 'በጃኹም መጀመርታ ናብ @temhiroapp_official ተጸንበሩ፣ ድሕሪኡ ነቲ መላገቢ እንደገና ጠውቑ።',
+        'try_later': 'ሕጂ ኣባልነትኩም ኣብቲ ቻነል ከነረጋግጽ ኣይከኣልናን። በጃኹም ድሕሪ ቁሩብ ደቓይቕ እንደገና ፈትኑ።',
         'btn_confirm_ref': '✅ እወ፣ ቀጽል',
         'btn_cancel_ref': '❌ ሰርዝ',
         'lang_select': 'በጃኹም ዝመርጽዎ ቋንቋ ይረዩ:',
@@ -1408,7 +1447,9 @@ def build_package_keyboard():
     rows = [[
         {'text': '%s - %s' % (pkg['label'], format_money(pkg['priceCents'], pkg['currency'])),
          'callback_data': 'package:%s' % pkg['key']}
-    ] for pkg in load_packages()]
+    ] for pkg in load_packages() if is_on_sale(pkg['key'])]
+    if COC_ON_SALE:
+        rows.append([{'text': 'COC Exam Preparation', 'callback_data': 'package:coc'}])
     return {'inline_keyboard': rows}
 
 def build_phone_share_keyboard(user_id=None):
@@ -2301,6 +2342,9 @@ def _start_from_purchase(user_id, purchase):
     if not package:
         return (_new_draft(user_id), get_msg(user_id, 'invalid_ref', purchase['purchaseReference']),
                 build_package_keyboard())
+    if not is_on_sale(package['key']):
+        return (_new_draft(user_id), get_msg(user_id, 'not_on_sale', package['label']),
+                build_package_keyboard())
 
     ref = purchase['purchaseReference']
     draft = _new_draft(user_id)
@@ -2974,6 +3018,13 @@ def handle_callback(update):
             answer_callback_query(callback_id, 'UAT')
             if message_id:
                 edit_message_text(chat_id, message_id, '📚 *UAT*\nSelect your university:', parse_mode='Markdown', reply_markup=build_uat_keyboard())
+            return True
+        if not is_on_sale(package_key):
+            answer_callback_query(callback_id)
+            if message_id:
+                edit_message_reply_markup(chat_id, message_id)
+            label = (get_package_by_key(package_key) or {}).get('label', 'COC Exam Preparation')
+            send_message(chat_id, get_msg(user.get('id'), 'not_on_sale', label), reply_markup=build_package_keyboard())
             return True
         if package_key == 'coc':
             answer_callback_query(callback_id, 'COC Exam Preparation')

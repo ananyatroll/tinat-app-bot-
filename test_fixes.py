@@ -115,7 +115,7 @@ class Security(BotTestCase):
         for root, _, names in os.walk(os.path.join(f.BASE_DIR, 'phrases')):
             for name in names:
                 public.update(line.strip() for line in read_file(os.path.join(root, name)).splitlines())
-        for package in ('uat_all', 'coc_law', 'exit-exam'):
+        for package in ('uat_all', 'euee_social', 'exit-exam'):
             uid = 100 + len(package)
             req = self.buy(package, uid=uid, txid='FT26222' + package[:3].upper().replace('-', 'X'))
             self.tap('approve:' + req['requestId'], ADMIN)
@@ -184,8 +184,25 @@ class Buying(BotTestCase):
         markup = [p.get('reply_markup') for m, p in self.sent if p.get('reply_markup')][-1]
         return [b['callback_data'] for row in markup['inline_keyboard'] for b in row if 'callback_data' in b]
 
+    def test_coc_cannot_be_bought_but_old_codes_still_work(self):
+        with mock.patch.object(f, 'COC_ON_SALE', True):
+            req = self.buy('coc_law')
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.assertEqual(self.activate('0911111111', self.code_for(req)).status_code, 200)
+
+        for data in ('package:coc', 'cat:coc', 'package:coc_law'):
+            self.tap(data, OTHER)
+            self.assertIn('not on sale', self.texts(OTHER)[0])
+            self.assertFalse([b for b in self.buttons() if 'coc' in b])
+            self.assertNotEqual((f._get_draft(OTHER) or {}).get('step'), 'phone')
+        self.client.post('/api/v1/android/purchase-request', json={'reference': 'TH-C0C11', 'productId': 'coc_law'})
+        for message in ('/start TH-C0C11', 'TH-C0C11'):
+            self.say(message, OTHER)
+            self.assertIn('not on sale', self.texts(OTHER)[0])
+
+    @mock.patch.object(f, 'COC_ON_SALE', True)
     def test_every_menu_button_leads_somewhere(self):
-        seen, queue, products = set(), ['cat:main', 'cat:other', 'package:coc'], set()
+        seen, queue, products = set(), ['cat:main', 'cat:other'], set()
         while queue:
             data = queue.pop()
             if data in seen:
@@ -319,6 +336,7 @@ class Buying(BotTestCase):
         self.say('/myaccess')
         self.assertEqual(f.get_user_lang(BUYER), 'am')
         for lang, messages in f.MESSAGES.items():
+            self.assertEqual(set(messages), set(f.MESSAGES['en']), lang)
             for key, text in messages.items():
                 self.assertEqual(text.count('%s'), f.MESSAGES['en'][key].count('%s'), (lang, key))
 

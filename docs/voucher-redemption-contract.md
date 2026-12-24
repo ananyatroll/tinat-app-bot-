@@ -1,6 +1,6 @@
 # Voucher Redemption Contract
 
-This document defines the backend contract that the Tinat study app uses to redeem voucher codes. The live implementation is the Flask API (`flask_app.py`, deployed on Railway); `redeem-server.js` is the older Node implementation and is kept for reference.
+This document defines the backend contract that the Tinat study app uses to redeem voucher codes. The live implementation is the Flask API (`flask_app.py`, deployed on Railway).
 
 ## Purpose
 

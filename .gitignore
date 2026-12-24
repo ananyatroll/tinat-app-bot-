@@ -1,7 +1,5 @@
-node_modules/
 data/
 .env
-npm-debug.log*
 exports/
 __pycache__/
 *.pyc
