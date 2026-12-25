@@ -266,7 +266,7 @@ class Buying(BotTestCase):
         order = {'reference': 'TH-7F92K', 'productId': 'exit_exam_full', 'category': 'exit_exam', 'plan': 'full_package',
                  'amount': 1, 'currency': 'ETB', 'language': 'am'}
         self.assertEqual(self.client.post('/api/v1/android/purchase-request', json=order).get_json(),
-                         {'success': True, 'reference': 'TH-7F92K', 'status': 'pending'})
+                         {'success': True, 'reference': 'TH-7F92K', 'status': 'pending', 'amount': 300})
         self.assertEqual(self.client.post('/api/v1/android/purchase-request', json=dict(order, productId='uat')).status_code, 409)
         self.say('/start TH-7F92K')
         self.assertIn('Exit Exam', self.texts()[0])

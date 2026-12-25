@@ -3602,7 +3602,7 @@ def android_purchase_request_api():
     The app then opens t.me/<bot>?start=<reference>. The price always comes
     from this server; the amount the app sends is ignored.
 
-    Success: {success, reference, status}
+    Success: {success, reference, amount, status}, amount in ETB
     """
     body = request.get_json(silent=True) or {}
     reference = str(body.get('reference') or '').strip().upper()
@@ -3618,6 +3618,7 @@ def android_purchase_request_api():
     if ref is None:
         return jsonify({'success': False, 'error': 'REFERENCE_TAKEN'}), 409
     return jsonify({'success': True, 'reference': ref,
+                    'amount': get_product_price(product_id) // 100,
                     'status': get_purchase_by_reference(ref).get('status')}), 200
 
 
