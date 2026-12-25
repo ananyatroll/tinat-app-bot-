@@ -923,6 +923,15 @@ UNIVERSITY_PRODUCT_RE = re.compile(
     % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
 
 
+COURSE_PRODUCT_RE = re.compile(
+    r'^university_(%s)_course_([a-z0-9_]+)$' % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
+COURSE_PRICE_CENTS = 10000
+
+# {department: {course id: name}}, the same list as in the app
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'courses.json'), encoding='utf-8') as _courses_file:
+    UNIVERSITY_COURSES = json.load(_courses_file)
+
+
 def _base_product_config(product_id):
     if product_id in CANONICAL_PRODUCTS:
         return copy.deepcopy(CANONICAL_PRODUCTS[product_id])
@@ -940,6 +949,19 @@ def _base_product_config(product_id):
             'priceCents': 50000 if is_full else 30000,
             'currency': 'ETB',
             'entitlements': [base + '_sem1', base + '_sem2'] if is_full else [product_id],
+            'phrasePool': 'university-department',
+        }
+
+    match = COURSE_PRODUCT_RE.match(product_id)
+    name = UNIVERSITY_COURSES.get(match.group(1), {}).get(match.group(2)) if match else None
+    if name:
+        return {
+            'id': product_id,
+            'category': 'university',
+            'label': '%s (%s)' % (name, match.group(1).replace('_', ' ').title()),
+            'priceCents': COURSE_PRICE_CENTS,
+            'currency': 'ETB',
+            'entitlements': [product_id],
             'phrasePool': 'university-department',
         }
     return None

@@ -290,6 +290,14 @@ class Buying(BotTestCase):
         self.assertEqual(f.get_product_price('uat_all'), 40000)
         self.assertIsNone(f.get_product_config('university_nonsense_y9_sem7'))
 
+    def test_a_single_university_course_can_be_bought(self):
+        product = 'university_bais_course_bais_y2_s1_mgmt'
+        cfg = f.get_product_config(product)
+        self.assertEqual((cfg['label'], cfg['priceCents'], cfg['entitlements']), ('Introduction to Management (Bais)', 10000, [product]))
+        self.assertEqual(f.app_package_id(product), 'department')
+        for unknown in ('university_bais_course_nothing', 'university_economics_course_bais_y2_s1_mgmt', 'university_nonsense_course_bais_y2_s1_mgmt'):
+            self.assertIsNone(f.get_product_config(unknown), unknown)
+
     def test_unknown_reference_and_small_talk_get_an_answer(self):
         self.say('/start TH-ZZZZZ')
         self.assertIn('TH-ZZZZZ', self.texts()[0])
