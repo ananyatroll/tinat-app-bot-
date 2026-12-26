@@ -1370,7 +1370,9 @@ MESSAGES = {
         'myaccess_voucher': 'Your voucher for %s:\nPhrase: %s',
         'no_voucher': 'No active voucher found. Use /start to select a package and subscribe.',
         'cancelled': 'Operation cancelled. Send /start to begin again.',
-        'approved_msg': '🎉 *Your payment for %s has been approved!*\n\n📱 *Phone Number:*\n`%s` \n\n🔑 *Redeem Code:*\n`%s`\n\nTo redeem, open the Temhiro Study App and enter your phone number and redeem code.',
+        'approved_msg': '🎉 *Your payment for %s has been approved!*\n\n📱 *Phone Number:*\n%s\n\n🔑 *Redeem Code:*\n%s\n\n*What to do:*\n1. Your number and code are hidden. Tap a button below to *show* it.\n2. Tap the same button again to *copy* it.\n3. In the Temhiro app, open the payment page of your package. Paste your phone number and your code, then tap unlock.\n\nThe code works only once, so do not share it.',
+        'btn_show_phone': '👁 Show my phone number',
+        'btn_show_code': '👁 Show my code',
         'copy_phone': '📱 %s',
         'copy_code': '🔑 %s',
         'btn_copy_phone': '📋 Copy Phone Number',
@@ -1429,7 +1431,9 @@ MESSAGES = {
         'myaccess_voucher': 'ለ %s የመቤዠያ ኮድዎ:\nኮድ: %s',
         'no_voucher': 'ምንም ንቁ የመቤዠያ ኮድ አልተገኘም። ፓኬጅ ለመምረጥ እና ለመመዝገብ /start ይላኩ።',
         'cancelled': 'ሂደቱ ተሰርዟል። እንደገና ለመጀመር /start ይላኩ።',
-        'approved_msg': '🎉 *ለ %s ያደረጉት ክፍያ ጸድቋል!*\n\n📱 *ስልክ ቁጥር:*\n`%s`\n\n🔑 *የመቤዠያ ኮድ:*\n`%s`\n\nለመጠቀም፡ የተምህሮ መተግበሪያን በመክፈት ስልክ ቁጥርዎን እና የመቤዠያ ኮድዎን ያስገቡ።',
+        'approved_msg': '🎉 *ለ %s ያደረጉት ክፍያ ጸድቋል!*\n\n📱 *ስልክ ቁጥር:*\n%s\n\n🔑 *የመቤዠያ ኮድ:*\n%s\n\n*ምን ማድረግ አለብዎት:*\n1. ቁጥርዎ እና ኮድዎ ተደብቀዋል። *ለማየት* ከታች ያለውን ቁልፍ ይንኩ።\n2. *ኮፒ ለማድረግ* ያንኑ ቁልፍ እንደገና ይንኩ።\n3. በተምህሮ መተግበሪያ የጥቅልዎን የክፍያ ገጽ ይክፈቱ። ስልክ ቁጥርዎን እና ኮድዎን ለጥፈው ይክፈቱ።\n\nኮዱ የሚሰራው አንድ ጊዜ ብቻ ስለሆነ ለማንም አያጋሩ።',
+        'btn_show_phone': '👁 ስልክ ቁጥሬን አሳይ',
+        'btn_show_code': '👁 ኮዴን አሳይ',
         'copy_phone': '📱 %s',
         'copy_code': '🔑 %s',
         'btn_copy_phone': '📋 ስልክ ቁጥር ኮፒ ያድርጉ',
@@ -1488,7 +1492,9 @@ MESSAGES = {
         'myaccess_voucher': 'Koodii kaffaltii %s keessan:\nJecha Koodii: %s',
         'no_voucher': 'Koodiin hojii irratti jiru hin argamne. Paakeejii filachuufi galmaa\'uuf /start ergaa.',
         'cancelled': 'Adeemsi dhiikfameera. Irra deebitanii jalqabuuf /start ergaa.',
-        'approved_msg': '🎉 *Kafaltiin keessan %s faana mirkanaa\'eera!*\n\n📱 *Lakkoofsa Bilbilaa:*\n`%s`\n\n🔑 *Koodii Fayyadamaa:*\n`%s`\n\nFayyadamuuf: Appii Temhiro Banuudhaan Lakkoofsa Bilbilaa fi Koodii keessani galchaa.',
+        'approved_msg': '🎉 *Kafaltiin keessan %s mirkanaa\'eera!*\n\n📱 *Lakkoofsa Bilbilaa:*\n%s\n\n🔑 *Koodii Fayyadamaa:*\n%s\n\n*Maal gochuu qabdu:*\n1. Lakkoofsi fi koodiin keessan dhokfamaniiru. *Arguuf* qabduu armaan gadii tuqaa.\n2. *Waraabuuf* qabduu sanuma irra deebi\'aa tuqaa.\n3. Appii Temhiro keessatti fuula kaffaltii paakeejii keessanii banaa. Lakkoofsa bilbilaa fi koodii keessan maxxansaatii banaa.\n\nKoodiin yeroo tokko qofa hojjeta, nama biraaf hin qoodinaa.',
+        'btn_show_phone': '👁 Lakkoofsa bilbilaa koo agarsiisi',
+        'btn_show_code': '👁 Koodii koo agarsiisi',
         'copy_phone': '📱 %s',
         'copy_code': '🔑 %s',
         'btn_copy_phone': '📋 Lakkoofsa Bilbilaa Waraabi',
@@ -1547,7 +1553,9 @@ MESSAGES = {
         'myaccess_voucher': 'Voucher-kaaga %s:\nErayga: %s',
         'no_voucher': 'Laguma helin voucher firfircoon. Isticmaal /start si aad u doorato xirmo una isdhaafiso.',
         'cancelled': 'Hawshii waa la baabi\'iyay. Soo dir /start si aad dib ugu start gareyso.',
-        'approved_msg': '🎉 *Lacag bixintaada ee %s waa la ansixiyay!*\n\n📱 *Nambarka Telefonka:*\n`%s`\n\n🔑 *Koodka Voucher-ka:*\n`%s`\n\nSi aad u furato, fur Temhiro Study App oo geli nambarkaaga telefonka iyo koodka voucher-ka.',
+        'approved_msg': '🎉 *Lacag bixintaada ee %s waa la ansixiyay!*\n\n📱 *Nambarka Telefonka:*\n%s\n\n🔑 *Koodka Voucher-ka:*\n%s\n\n*Waxa la sameeyo:*\n1. Nambarkaaga iyo koodkaagu way qarsoon yihiin. Taabo badhanka hoose si aad u *aragto*.\n2. Isla badhanka mar kale taabo si aad u *koobiyeyso*.\n3. App-ka Temhiro ka fur bogga lacag bixinta ee xirmadaada. Ku dheji nambarkaaga iyo koodkaaga, kadibna fur.\n\nKoodku hal mar oo keliya ayuu shaqeeyaa, ha la wadaagin cid kale.',
+        'btn_show_phone': '👁 Tus nambarkayga',
+        'btn_show_code': '👁 Tus koodkayga',
         'copy_phone': '📱 %s',
         'copy_code': '🔑 %s',
         'btn_copy_phone': '📋 Koobi Garayso Nambarka Telefonka',
@@ -1606,7 +1614,9 @@ MESSAGES = {
         'myaccess_voucher': 'ናይ %s መቤዠያ ኮድኩም:\nኮድ: %s',
         'no_voucher': 'ዝኾነ ንጡፍ ናይ መቤዠያ ኮድ ኣይተረኸበን። ፓኬጅ ንምምራፅን ንምምዝጋብን /start ይላኹ።',
         'cancelled': 'እቲ መስርሕ ተሰሪዙ እዩ። እንደገና ንምጅማር /start ይላኹ።',
-        'approved_msg': '🎉 *ናይ %s ክፍሊትኩም ጸድቑ ኣሎ!*\n\n📱 *ቁጽሪ ስልኺ:*\n`%s`\n\n🔑 *ናይ መቤዠያ ኮድ:*\n`%s`\n\nንምጥቃም፡ ናይ ተምህሮ መተግበሪ ብምክፋት ቁጽሪ ስልኽኩምን ናይ መቤዠያ ኮድኩምን የእትዉ።',
+        'approved_msg': '🎉 *ናይ %s ክፍሊትኩም ጸዲቑ ኣሎ!*\n\n📱 *ቁጽሪ ስልኪ:*\n%s\n\n🔑 *ናይ መቤዠያ ኮድ:*\n%s\n\n*እንታይ ክትገብሩ ኣለኩም:*\n1. ቁጽርኹምን ኮድኩምን ተሓቢኦም ኣለዉ። *ንምርኣይ* ኣብ ታሕቲ ዘሎ መልጎም ጠውቑ።\n2. *ኮፒ ንምግባር* ነቲ ባዕሉ መልጎም ደጊምኩም ጠውቑ።\n3. ኣብ ተምህሮ መተግበሪ ናይ ጥቕልኹም ገጽ ክፍሊት ክፈቱ። ቁጽሪ ስልክኹምን ኮድኩምን ለጢፍኩም ክፈቱ።\n\nእቲ ኮድ ሓደ ግዜ ጥራይ ስለ ዝሰርሕ ንኻልእ ሰብ ኣይትሃቡ።',
+        'btn_show_phone': '👁 ቁጽሪ ስልከይ ኣርኢ',
+        'btn_show_code': '👁 ኮደይ ኣርኢ',
         'copy_phone': '📱 %s',
         'copy_code': '🔑 %s',
         'btn_copy_phone': '📋 ቁጽሪ ስልኺ ኮፒ ግበሩ',
@@ -1772,12 +1782,28 @@ def build_approved_channel_lock_message(package_label, request_id, user_id=None)
         [{'text': get_msg(user_id, 'btn_claim'), 'callback_data': 'claim_voucher:%s' % request_id}],
     ]}
 
-def build_approved_message(package_label, voucher_phrase, user_id=None, phone_number=None):
-    text = get_msg(user_id, 'approved_msg', escape_md(package_label), phone_number or 'N/A', voucher_phrase)
-    rows = [[{'text': get_msg(user_id, 'btn_copy_code'), 'copy_text': {'text': voucher_phrase}}]] if voucher_phrase else []
-    if phone_number:
-        rows.append([{'text': get_msg(user_id, 'btn_copy_phone'), 'copy_text': {'text': phone_number}}])
-    return text, {'inline_keyboard': rows}
+HIDDEN = '••••••••'
+
+
+def build_approved_message(package_label, voucher_phrase, user_id=None, phone_number=None, request_id=None, shown='pc'):
+    """The buyer's phone number and code. What is not in `shown` ('p' phone, 'c' code) stays hidden.
+
+    Each has one button: it shows the value first, and once shown it copies it.
+    Without a request there is nothing to look the values up by, so both are shown.
+    """
+    if not request_id:
+        shown = 'pc'
+    rows, lines = [], []
+    for part, name, value in (('p', 'phone', phone_number), ('c', 'code', voucher_phrase)):
+        is_shown = part in shown
+        lines.append(('`%s`' % value if is_shown else HIDDEN) if value else 'N/A')
+        if value and is_shown:
+            rows.append([{'text': get_msg(user_id, 'btn_copy_' + name), 'copy_text': {'text': value}}])
+        elif value:
+            both = ''.join(p for p in 'pc' if p in shown or p == part)
+            rows.append([{'text': get_msg(user_id, 'btn_show_' + name), 'callback_data': 'show_%s:%s' % (both, request_id)}])
+    return get_msg(user_id, 'approved_msg', escape_md(package_label), *lines), {'inline_keyboard': rows}
+
 
 def build_pending_assignment_message(pending):
     lines = ['Approved purchases waiting for voucher assignment:']
@@ -2684,7 +2710,8 @@ def send_access_status(chat_id):
     for voucher in unused:
         if joined or not voucher.get('requestId'):
             txt, kb = build_approved_message(voucher.get('packageLabel') or '', voucher.get('phrase'),
-                                             user_id=chat_id, phone_number=voucher.get('phone'))
+                                             user_id=chat_id, phone_number=voucher.get('phone'),
+                                             request_id=voucher.get('requestId'), shown='')
         else:
             txt, kb = build_approved_channel_lock_message(voucher.get('packageLabel'), voucher['requestId'], user_id=chat_id)
         send_message(chat_id, txt, parse_mode='Markdown', reply_markup=kb)
@@ -3500,8 +3527,10 @@ def handle_callback(update):
             answer_callback_query(callback_id, 'Could not assign a voucher (%s). Send /pending to retry.' % result, show_alert=True)
         return True
 
-    if data.startswith('claim_voucher:'):
-        request_id = data.split(':', 1)[1]
+    # The same checks again for showing: leaving the channel must not open a way around them.
+    if data.startswith(('claim_voucher:', 'show_p:', 'show_c:', 'show_pc:')):
+        action, request_id = data.split(':', 1)
+        shown = action[5:] if action.startswith('show_') else ''
         req = get_request_by_id(request_id)
         if not req:
             answer_callback_query(callback_id, 'Request not found')
@@ -3529,7 +3558,8 @@ def handle_callback(update):
                 send_message(chat_id, build_approved_pending_voucher_message(req))
                 answer_callback_query(callback_id)
                 return True
-            txt, kb = build_approved_message(req.get('packageLabel'), voucher_phrase, user_id=current_user_id, phone_number=user_phone)
+            txt, kb = build_approved_message(req.get('packageLabel'), voucher_phrase, user_id=current_user_id, phone_number=user_phone,
+                                             request_id=request_id, shown=shown)
             if message_id:
                 edit_message_text(chat_id, message_id, txt, reply_markup=kb, parse_mode='Markdown')
             else:

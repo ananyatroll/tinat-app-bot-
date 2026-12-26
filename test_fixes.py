@@ -350,7 +350,34 @@ class Buying(BotTestCase):
         self.assertTrue(self.texts(ADMIN))
         self.member_reply = {'ok': True, 'result': {'status': 'member'}}
         self.tap('claim_voucher:' + req['requestId'])
-        self.assertIn(self.code_for(req), self.texts()[0])
+        self.assertEqual(len(self.texts()), 1)
+
+    def test_phone_and_code_are_hidden_then_shown_then_copied(self):
+        req = self.buy()
+        self.tap('approve:' + req['requestId'], ADMIN)
+        code, phone = self.code_for(req), req['phone']['number']
+
+        def buttons():
+            message = [p for m, p in self.sent if m in ('sendMessage', 'editMessageText')][0]
+            self.assertTrue(all(len(b.get('callback_data', '').encode()) <= 64 for row in message['reply_markup']['inline_keyboard'] for b in row))
+            return [row[0] for row in message['reply_markup']['inline_keyboard']]
+
+        for first, second in ((0, 1), (1, 0)):
+            self.tap('claim_voucher:' + req['requestId'])
+            self.assertNotIn(code, str(self.sent))
+            self.assertNotIn(phone, str(self.sent))
+            values = (phone, code)
+            self.tap(buttons()[first]['callback_data'])
+            self.assertIn('`%s`' % values[first], self.texts()[0])
+            self.assertNotIn(values[second], str(self.sent))
+            self.assertEqual(buttons()[first]['copy_text'], {'text': values[first]})
+            self.tap(buttons()[second]['callback_data'])
+            self.assertEqual([b['copy_text']['text'] for b in buttons()], list(values))
+        self.tap('show_pc:' + req['requestId'], OTHER)
+        self.assertNotIn(code, str(self.sent))
+        self.member_reply = {'ok': True, 'result': {'status': 'left'}}
+        self.tap('show_pc:' + req['requestId'])
+        self.assertNotIn(code, str(self.sent))
 
     def test_mini_app_login(self):
         fields = {'auth_date': str(int(time.time())), 'query_id': 'q', 'user': json.dumps({'id': 77, 'first_name': 'አበበ & B'})}
@@ -475,7 +502,7 @@ class BuyerExperience(BotTestCase):
             self.assertIn(req['requestId'], self.texts()[0])
         self.tap('approve:' + req['requestId'], ADMIN)
         self.say('hello?')
-        self.assertIn(self.code_for(req), self.texts()[0])
+        self.assertIn('show_c:' + req['requestId'], str(self.sent))
 
     def test_rejected_buyer_sees_it_in_myaccess(self):
         req = self.buy()
@@ -533,7 +560,8 @@ class Reliability(BotTestCase):
             self.tap('approve:' + req['requestId'], ADMIN)
             codes.append(self.code_for(req))
         self.say('/myaccess')
-        self.assertTrue(all(any(code in text for text in self.texts()) for code in codes))
+        self.assertEqual(str(self.sent).count('show_c:'), 2)
+        self.assertFalse(any(code in str(self.sent) for code in codes))
         for reply in ({'ok': True, 'result': {'status': 'left'}}, {'ok': False, 'description': 'x'}):
             self.member_reply = reply
             self.say('/myaccess')
@@ -546,7 +574,7 @@ class Reliability(BotTestCase):
         f.finalize_request(req['requestId'], 'approved', {'id': ADMIN})
         self.tap('assign:' + req['requestId'], ADMIN)
         self.assertNotIn(self.code_for(req), str(self.sent))
-        self.tap('claim_voucher:' + req['requestId'])
+        self.tap('show_c:' + req['requestId'])
         self.assertIn(self.code_for(req), self.texts()[0])
 
     def test_both_kinds_of_cbe_links(self):

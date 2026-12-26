@@ -14,6 +14,7 @@ This bot collects a user's selected package, verified phone number, name, and pa
 - Orders started in the Android app open here through `t.me/<bot>?start=TH-XXXXX`
 - Rejected payments are marked rejected and never issue a voucher
 - `/myaccess` shows every unused code, but only to members of the channel
+- The buyer's phone number and code arrive hidden. One tap on a button shows the value, a second tap on the same button copies it
 - Support can still assign a voucher to already-approved purchases that missed one (`/pending` or the Assign buttons)
 - Exports purchases to `.xlsx` files (one per package and one with the totals) with phone number, voucher code, voucher status, assigned time, and redeemed time
 - Serves the redemption and activation API for the app (see [docs/voucher-redemption-contract.md](docs/voucher-redemption-contract.md))
