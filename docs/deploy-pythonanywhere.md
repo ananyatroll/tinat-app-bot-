@@ -142,11 +142,10 @@ variables always win), which is handy for running the bot locally.
 - Open `https://<username>.pythonanywhere.com/` — expect the "live" message.
 - Send `/start` to the bot in Telegram; the package chooser should appear.
 - Follow the flow: pick a package -> share your phone (contact button) ->
-  payment method (CBE / Telebirr) -> name -> transaction link -> transaction
-  ID. The admin chat should receive the review message with Approve/Reject
-  buttons.
-- Click **Approve**: the buyer immediately receives their voucher phrase in
-  chat (one unused code from the correct package pool is reserved and sent).
+  name -> payment SMS or receipt link. The admin chat should receive the
+  question "Did you get this payment?" with two buttons.
+- Click **Yes, I got it**: the buyer (a member of the channel)
+  gets the phone number and code, hidden until they tap.
 - Test redemption with a real Telegram Mini App `initData` (see
   [voucher-redemption-contract.md](voucher-redemption-contract.md)):
 

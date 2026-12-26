@@ -30,6 +30,16 @@ def write_file(path, text):
         fh.write(text)
 
 
+def cbe_sms(txid='FT26222QKMBG'):
+    return ('Dear Abebe your Account 1*****1234 has been debited with ETB 300.00. Your Current Balance is ETB 1,250.40. '
+            'Ref No %s\nThank you for Banking with CBE!\nhttps://apps.cbe.com.et:100/?id=%s12345678' % (txid, txid))
+
+
+TELEBIRR_SMS = ('Dear Abebe\nYou have transferred ETB 300.00 to Ananya (2519****6773) on 26/12/2026 10:15:00. Your transaction number is '
+                'DG12AB34CD. To download your payment information please click this link: '
+                'https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD.')
+
+
 class BotTestCase(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -44,6 +54,7 @@ class BotTestCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         f.RATE_LIMIT.clear()
+        f.MEMBER_SEEN.clear()
         self.client = f.app.test_client()
 
     def fake_telegram(self, method, timeout=30, **kwargs):
@@ -73,10 +84,8 @@ class BotTestCase(unittest.TestCase):
     def pay(self, txid='FT26222QKMBG', uid=BUYER):
         """From the phone step to a submitted request; returns the request."""
         self.share('+251911111111', owner=uid, uid=uid)
-        self.tap('method:cbe', uid)
         self.say('Abebe K', uid)
-        self.say('https://mbreciept.cbe.com.et/abc_d', uid)
-        self.say(txid, uid)
+        self.say(cbe_sms(txid), uid)
         reqs = json.loads(read_file(f.USERS_FILE))['requests'].values()
         mine = [r for r in reqs if r['userId'] == str(uid)]
         return max(mine, key=lambda r: r['createdAt']) if mine else None
@@ -117,7 +126,7 @@ class Security(BotTestCase):
                 public.update(line.strip() for line in read_file(os.path.join(root, name)).splitlines())
         for package in ('uat_all', 'euee_social', 'exit-exam'):
             uid = 100 + len(package)
-            req = self.buy(package, uid=uid, txid='FT26222' + package[:3].upper().replace('-', 'X'))
+            req = self.buy(package, uid=uid, txid='FT26222XY' + package[:3].upper().replace('-', 'X'))
             self.tap('approve:' + req['requestId'], ADMIN)
             code = self.code_for(req)
             self.assertRegex(code, r'^[A-Z2-9]{12}$')
@@ -150,7 +159,7 @@ class Storage(BotTestCase):
     def test_approving_while_activating_does_not_freeze(self):
         first = self.buy()
         self.tap('approve:' + first['requestId'], ADMIN)
-        second = self.buy('uat_all', txid='FT26222SECOND')
+        second = self.buy('uat_all', txid='FT26222SECND')
         f.finalize_request(second['requestId'], 'approved', {'id': ADMIN})
         issue, read = f.issue_voucher, f.read_json
 
@@ -223,14 +232,14 @@ class Buying(BotTestCase):
 
     def test_full_purchase_and_activation_for_every_format_of_phone(self):
         for n, phone in enumerate(['0911111111', '911111111', '+251911111111', '251911111111']):
-            req = self.buy(txid='FT26222AAA%d' % n)
+            req = self.buy(txid='FT26222AAAA%d' % n)
             self.tap('approve:' + req['requestId'], ADMIN)
             res = self.activate(phone, self.code_for(req).lower())
             self.assertEqual(res.status_code, 200, res.get_json())
             f.RATE_LIMIT.clear()
 
     def test_lost_reply_can_be_retried_but_a_used_code_stays_used(self):
-        req = self.buy(txid='FT26222RRR1')
+        req = self.buy(txid='FT26222RRRR1')
         self.tap('approve:' + req['requestId'], ADMIN)
         code = self.code_for(req)
         first = self.activate('0911111111', code).get_json()
@@ -255,7 +264,7 @@ class Buying(BotTestCase):
                     'freshman_social_science_y1_sem1': 'freshman_social_science_y1_sem1'}
         for n, (product, app_id) in enumerate(expected.items()):
             f.RATE_LIMIT.clear()
-            req = self.buy(product, txid='FT26222BBB%d' % n)
+            req = self.buy(product, txid='FT26222BBB%02d' % n)
             self.tap('approve:' + req['requestId'], ADMIN)
             body = self.activate('0911111111', self.code_for(req)).get_json()
             self.assertEqual((body['package']['id'], body['package']['productId']), (app_id, product))
@@ -322,11 +331,25 @@ class Buying(BotTestCase):
         self.share('+251911111111')
         self.assertEqual(self.activate('0911111111', self.code_for(req)).status_code, 200)
 
-    def test_transaction_ids(self):
-        for txid in ('DG12345678', 'DGHAB12345', 'DH1ABC234X', 'dgh12ab34c'):
-            self.assertTrue(f.is_valid_transaction_id('telebirr', txid), txid)
-        for txid in ('hello', 'ABCDEFGHIJ', '1234567890'):
-            self.assertFalse(f.is_valid_transaction_id('telebirr', txid), txid)
+    def test_what_counts_as_proof_and_what_is_read_from_it(self):
+        read = f.read_payment_proof
+        self.assertEqual({k: read(cbe_sms())[k] for k in ('method', 'txid')}, {'method': 'cbe', 'txid': 'FT26222QKMBG'})
+        self.assertEqual({k: read(TELEBIRR_SMS)[k] for k in ('method', 'txid')}, {'method': 'telebirr', 'txid': 'DG12AB34CD'})
+        self.assertEqual(read(TELEBIRR_SMS.rsplit(' ', 1)[0])['txid'], 'DG12AB34CD')
+        self.assertEqual(read(cbe_sms().rsplit('\n', 1)[0])['txid'], 'FT26222QKMBG')
+        # Links alone; one kind of bank link holds no ID
+        self.assertEqual(read('http://transactioninfo.ethiotelecom.et/receipt/dg12ab34cd'),
+                         {'method': 'telebirr', 'link': 'https://transactioninfo.ethiotelecom.et/receipt/dg12ab34cd', 'txid': 'DG12AB34CD', 'sms': None})
+        self.assertEqual(read('https://mbreciept.cbe.com.et/abc_d'),
+                         {'method': 'cbe', 'link': 'https://mbreciept.cbe.com.et/abc_d', 'txid': None, 'sms': None})
+        # A message in another form still reaches the admin, without a guessed ID
+        other = read('You have paid ETB1000000 to Temhiro on 26 December, thank you')
+        self.assertEqual((other['method'], other['txid']), (None, None))
+        self.assertIsNone(read('Codes AB12345678 and CD12345678 are both in this message')['txid'])
+        for bad in ('', 'hello', 'I have paid', 'FT26222QKMBG', '0911111111', 'I have paid you, please send me my code now',
+                    'https://apps.cbe.com.et:100/', 'https://evil.com/receipt/DG12AB34CD0000000000000000',
+                    'https://apps.cbe.com.et.evil.com/?id=FT26222QKMBG12345678'):
+            self.assertIsNone(read(bad), bad)
 
     def test_same_payment_cannot_be_used_twice(self):
         first = self.buy()
@@ -336,7 +359,7 @@ class Buying(BotTestCase):
         self.tap('approve:' + rival['requestId'], ADMIN)
         self.assertEqual(f.get_request_by_id(rival['requestId'])['status'], 'pending')
         self.assertIsNone(self.buy(uid=99))
-        self.assertEqual(self.texts(), [f.get_msg(99, 'duplicate_txid')])
+        self.assertEqual(self.texts(), [f.get_msg(99, 'duplicate_payment')])
 
     def test_channel_check(self):
         req = self.buy()
@@ -402,7 +425,7 @@ class Admin(BotTestCase):
         self.assertIn('Added 2', self.texts()[0])
         codes = []
         for n in range(3):
-            req = self.buy(txid='FT26222CCC%d' % n)
+            req = self.buy(txid='FT26222CCCC%d' % n)
             self.tap('approve:' + req['requestId'], ADMIN)
             codes.append(self.code_for(req))
         self.assertEqual(codes[:2], ['AAA', 'BBB'])
@@ -460,38 +483,125 @@ class Admin(BotTestCase):
 
 
 class BuyerExperience(BotTestCase):
-    def to_pay_step(self, method='telebirr'):
+    def to_name_step(self):
         self.tap('package:exit-exam')
         self.share('+251911111111')
-        self.tap('method:' + method)
 
     def step(self):
         return f._get_draft(BUYER).get('step')
 
-    def test_buyer_is_told_where_to_pay_and_can_change_method(self):
-        for method in ('cbe', 'telebirr'):
-            self.to_pay_step(method)
-            self.assertIn(f.PAYMENT_ACCOUNTS[method]['number'], self.texts()[0])
-            self.assertIn('300 ETB', self.texts()[0])
-            self.assertIn('copy_text', json.dumps(self.sent))
-            self.tap('change_method')
-            self.assertEqual(self.step(), 'method')
+    def requests(self):
+        return list(f.read_json(f.USERS_FILE, {}).get('requests', {}).values())
 
-    def test_whole_sms_is_accepted_and_telebirr_id_is_not_asked(self):
-        self.to_pay_step()
-        self.say('https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD')
+    def test_only_a_name_and_the_sms_are_asked(self):
+        self.to_name_step()
+        self.assertEqual(self.texts(), [f.get_msg(BUYER, 'ask_name', '300 ETB')])
+        for secret in ('1000721803477', '932176773', 'method:'):
+            self.assertNotIn(secret, str(self.sent))
+        self.say(TELEBIRR_SMS)
         self.assertEqual(self.step(), 'name')
         self.say('Abebe Kebede')
-        self.say('Dear Abebe, you paid ETB 300. https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD.')
-        req = f._latest_request_for_user(json.loads(read_file(f.USERS_FILE))['requests'], BUYER)
-        self.assertEqual((req['transactionId'], req['status']), ('DG12AB34CD', 'pending'))
+        self.assertEqual(self.texts(), [f.get_msg(BUYER, 'ask_proof')])
+        self.say('I have paid')
+        self.assertEqual((self.texts(), self.step()), ([f.get_msg(BUYER, 'invalid_proof')], 'proof'))
+        self.say(TELEBIRR_SMS)
+        req, = self.requests()
+        self.assertEqual((req['name'], req['transactionId'], req['status'], req['paymentSms']),
+                         ('Abebe Kebede', 'DG12AB34CD', 'pending', TELEBIRR_SMS))
+        self.assertEqual(self.texts(BUYER), [f.get_msg(BUYER, 'submitted_pending', req['requestId'])])
+        question = self.texts(ADMIN)[0]
+        for part in ('Did you get this payment', 'Abebe Kebede', '300 ETB', 'You have transferred ETB 300.00', 'DG12AB34CD'):
+            self.assertIn(part, question)
+        self.assertNotIn('WARNING', question)
 
-        # The same payment cannot be sent twice, also when the ID comes from the link.
-        self.to_pay_step()
+    def test_the_admins_answer_decides(self):
+        yes = self.buy()
+        self.tap('approve:' + yes['requestId'], ADMIN)
+        self.assertIn('show_c:' + yes['requestId'], str(self.sent))
+        self.assertNotIn(self.code_for(yes), str(self.sent))
+        no = self.buy(uid=OTHER, txid='FT26222NOPAY')
+        self.tap('reject:' + no['requestId'], ADMIN)
+        self.assertIsNone(f.get_request_by_id(no['requestId'])['voucher'])
+        for data in ('claim_voucher:', 'show_pc:'):
+            self.tap(data + no['requestId'], OTHER)
+            self.assertNotIn('copy_text', str(self.sent))
+
+    def test_the_same_payment_cannot_be_sent_twice(self):
+        for number, (first, again) in enumerate((
+                (TELEBIRR_SMS, 'https://transactioninfo.ethiotelecom.et/receipt/dg12ab34cd'),
+                ('https://mbreciept.cbe.com.et/abc_d', 'https://mbreciept.cbe.com.et/abc_d'),
+                ('You have paid ETB 300 to Temhiro on 26 December', 'You have paid  ETB 300 to temhiro\non 26 December')), 1):
+            self.to_name_step()
+            self.say('Abebe Kebede')
+            self.say(first)
+            self.to_name_step()
+            self.say('Abebe Kebede')
+            self.say(again)
+            self.assertEqual((self.texts(), self.step()), ([f.get_msg(BUYER, 'duplicate_payment')], 'proof'))
+            self.assertEqual(len(self.requests()), number)
+
+    def test_only_members_of_the_channel_can_use_the_bot(self):
+        self.client.post('/api/v1/android/purchase-request', json={
+            'reference': 'TH-7F92K', 'productId': 'exit_exam_full', 'amount': 1, 'currency': 'ETB', 'language': 'am'})
+        self.member_reply = {'ok': True, 'result': {'status': 'left'}}
+        self.say('/start')
+        self.assertEqual(self.texts(), [f.MESSAGES['en']['lang_select']])
+        self.tap('lang:om')
+        wall = [f.MESSAGES['om']['join_first']]
+        self.assertEqual(self.texts(), wall)
+        for text in ('/start', '/myaccess', '/help', 'hello', 'TH-7F92K'):
+            self.say(text)
+            self.assertEqual(self.texts(), wall, text)
+        for data in ('package:exit-exam', 'cat:main', 'method:cbe', 'confirm_ref:TH-7F92K'):
+            self.tap(data)
+            self.assertEqual(self.texts(), wall, data)
+        self.share('+251911111111')
+        self.assertEqual(self.texts(), wall)
+        self.dispatch({'message': {'chat': {'id': BUYER}, 'from': {'id': BUYER}, 'photo': [{'file_id': 'x'}]}})
+        self.assertEqual(self.texts()[-1:], wall)
+        # An order from the app is still there after joining
+        self.say('/start TH-7F92K')
+        self.assertIn('joined:TH-7F92K', str(self.sent))
+        self.tap('lang:am')
+        self.assertIn('joined:TH-7F92K', str(self.sent))
+        self.tap('joined:TH-7F92K')
+        self.assertFalse(self.texts())
+        self.assertTrue([p for m, p in self.sent if m == 'answerCallbackQuery'][0]['show_alert'])
+        self.member_reply = {'ok': True, 'result': {'status': 'member'}}
+        self.tap('joined:TH-7F92K')
+        self.assertEqual(f._get_draft(BUYER)['purchaseReference'], 'TH-7F92K')
+        self.tap('joined:')
+        self.assertTrue(self.texts())
+        self.member_reply = {'ok': True, 'result': {'status': 'left'}}
+        self.say('/packages', ADMIN)
+        self.assertNotIn('join_first', str(self.sent))
+        self.assertIn('Admin Package Management', self.texts()[0])
+
+    def test_sales_go_on_when_the_channel_cannot_be_checked(self):
+        self.member_reply = {'ok': False, 'description': 'member list is inaccessible'}
+        with mock.patch.object(f, '_last_member_warning', 0):
+            self.tap('lang:en')
+            self.assertEqual(len(self.texts(ADMIN)), 1)
+            self.assertEqual(self.texts(BUYER), [f.MESSAGES['en']['start']])
+            req = self.buy()
+            self.assertEqual(len(self.texts(ADMIN)), 1)  # the payment question only, no second warning
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.tap('show_c:' + req['requestId'])
+        self.assertNotIn(self.code_for(req), str(self.sent))
+
+    def test_admin_is_warned_about_a_strange_link(self):
+        self.to_name_step()
         self.say('Abebe Kebede')
-        self.say('https://transactioninfo.ethiotelecom.et/receipt/dg12ab34cd')
-        self.assertEqual(self.step(), 'link')
-        self.assertEqual(len(json.loads(read_file(f.USERS_FILE))['requests']), 1)
+        self.say('You have paid ETB 300.00 to Temhiro, see https://evil.com/receipt for 26/12/2026')
+        self.assertIn('Do not open it', self.texts(ADMIN)[0])
+
+    def test_buyers_in_the_older_steps_can_go_on(self):
+        for old, new in (('method', 'name'), ('name', 'name'), ('link', 'proof'), ('txid', 'proof')):
+            draft = dict(f._new_draft(BUYER), package='exit-exam', step=old, name='Abebe', phone={'number': '251911111111', 'verified': True})
+            f._save_draft(BUYER, draft)
+            for button in ('method:cbe', 'change_method'):
+                self.tap(button)
+                self.assertEqual(self.texts(), [f.get_msg(BUYER, 'ask_name', '300 ETB') if new == 'name' else f.get_msg(BUYER, 'ask_proof')])
 
     def test_status_is_always_answered(self):
         self.say('/myaccess')
@@ -514,7 +624,7 @@ class BuyerExperience(BotTestCase):
         for text in ('/help', '/cancel', '/language', '/nonsense', 'hi'):
             self.say(text)
             self.assertTrue(self.texts(), text)
-        self.to_pay_step()
+        self.to_name_step()
         self.say('Abebe Kebede')
         self.sent.clear()
         self.dispatch({'message': {'chat': {'id': BUYER}, 'from': {'id': BUYER}, 'photo': [{'file_id': 'x'}]}})
@@ -525,10 +635,10 @@ class BuyerExperience(BotTestCase):
         self.tap('lang:am')
         self.say('/start')
         self.assertEqual(self.texts(), [f.MESSAGES['am']['start']])
-        self.to_pay_step()
+        self.to_name_step()
         self.tap('lang:en')
         self.assertEqual(self.step(), 'name')
-        self.assertIn(f.PAYMENT_ACCOUNTS['telebirr']['number'], self.texts()[0])
+        self.assertEqual(self.texts(), [f.MESSAGES['en']['ask_name'] % '300 ETB'])
 
 
 class Api(BotTestCase):
@@ -577,21 +687,12 @@ class Reliability(BotTestCase):
         self.tap('show_c:' + req['requestId'])
         self.assertIn(self.code_for(req), self.texts()[0])
 
-    def test_both_kinds_of_cbe_links(self):
-        link = 'https://apps.cbe.com.et:100/?id=FT26222QKMBG12345678'
-        self.assertEqual(f.find_transaction_link('cbe', 'Dear Abebe, see %s. Thank you' % link), link)
-        self.assertEqual(f.transaction_id_from_link('cbe', link), 'FT26222QKMBG')
-        self.assertIsNone(f.transaction_id_from_link('cbe', 'https://mbreciept.cbe.com.et/abc'))
-        for bad in ('https://apps.cbe.com.et:100/', 'https://apps.cbe.com.et.evil.com/?id=FT26222QKMBG12345678'):
-            self.assertIsNone(f.find_transaction_link('cbe', bad))
-
     def test_the_price_the_buyer_saw_is_the_price_recorded(self):
         self.tap('package:exit-exam')
         self.share('+251911111111')
-        self.tap('method:cbe')
         self.assertIn('300 ETB', self.texts()[0])
         f.set_product_price('exit-exam', 45000)
-        for text in ('Abebe Kebede', 'https://mbreciept.cbe.com.et/abc', 'FT26222QKMBG'):
+        for text in ('Abebe Kebede', cbe_sms()):
             self.say(text)
         req, = f.read_json(f.USERS_FILE, {})['requests'].values()
         self.assertEqual(req['priceCents'], 30000)

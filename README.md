@@ -5,12 +5,13 @@ This bot collects a user's selected package, verified phone number, name, and pa
 ## What it does
 
 - Shows an intro and package chooser from `/start`
+- Only members of the channel can use it. Others see a join button first; an order from the app is kept until they have joined
 - Never requires a Telegram username — the Telegram numeric user ID is the primary identity
 - Collects the phone number via Telegram's official contact-sharing button (a typed number or someone else's contact is refused)
-- Validates the payment method (CBE / Telebirr), receipt link, and transaction ID before submitting. The ID is read from the link when the link contains it (Telebirr, and CBE links from `apps.cbe.com.et`)
-- Sends an approval request to the admin with Approve / Reject buttons
-- Approving a payment immediately creates a voucher for the buyer, who collects it after joining the channel
-- Warns the admin when a transaction ID was already used, and refuses to approve the same payment twice
+- Asks only for the name of the person who paid and the payment SMS (or the receipt link). The app shows where to pay, the bot does not. The transaction ID is read from the SMS or link when it is there and is never asked for
+- Asks the admin whether the payment arrived, with "Yes, I got it" / "No, I did not" buttons
+- Approving a payment immediately creates a voucher and sends it to the buyer
+- Warns the admin when a payment was already used or the SMS holds a strange link, and refuses to approve the same payment twice
 - Orders started in the Android app open here through `t.me/<bot>?start=TH-XXXXX`
 - Rejected payments are marked rejected and never issue a voucher
 - `/myaccess` shows every unused code, but only to members of the channel
@@ -23,11 +24,11 @@ This bot collects a user's selected package, verified phone number, name, and pa
 
 1. User sends `/start` and picks a package.
 2. Bot asks the user to share their phone number via Telegram's contact-sharing button.
-3. Bot asks for payment method, full name, transaction link, and transaction ID (validated per method).
+3. Bot asks for the full name of the person who paid, then for the payment SMS or the receipt link.
 4. The purchase (Telegram user ID, phone, username if present, package, payment details) is sent to the admin.
-5. Admin verifies the payment and presses Approve or Reject.
+5. Admin verifies the payment and presses "Yes, I got it" or "No, I did not".
 6. Rejected → the payment is marked rejected, no voucher is issued.
-7. Approved → the bot creates a random one-time code, records who owns it, and tells the buyer to join the channel to collect it. The bot must be an administrator of that channel to check membership.
+7. Approved → the bot creates a random one-time code, records who owns it, and sends it to the buyer. Someone who left the channel has to join again first. The bot must be an administrator of that channel to check membership.
 8. The user opens the study app (a Telegram Mini App), which sends `initData` + the voucher code to this bot's API.
 9. The server verifies the Telegram identity, ownership, payment approval, and voucher state, atomically marks the voucher `REDEEMED`, stores the entitlement, and unlocks the package.
 
@@ -75,7 +76,6 @@ Notes:
 
 ## Environment variables
 
-- `CBE_ACCOUNT`, `TELEBIRR_NUMBER`, `PAYMENT_ACCOUNT_NAME`: where buyers are told to pay. Only needed to change the defaults in `flask_app.py`. The app shows the same accounts, so change `PaymentVerificationScreen.kt` too.
 - `COC_ON_SALE`: set to `true` to sell COC again. It is off because the app has no COC lessons yet. Also change `COC_ON_SALE` in the app's `ProductCatalog.kt`
 - `BOT_TOKEN`: your Telegram bot token from BotFather
 - `ADMIN_CHAT_ID`: your Telegram numeric user ID or group chat ID that should receive approval requests

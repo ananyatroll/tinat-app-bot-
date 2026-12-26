@@ -189,21 +189,11 @@ for _storage_label, _storage_path in (
 
 
 # ---------------------------------------------------------------------------
-# Payment methods
+# Proof of payment
 # ---------------------------------------------------------------------------
+# The app shows where to pay. Here the buyer only sends the payment SMS (or the receipt link).
 
-PAYMENT_METHODS = [
-    {'key': 'cbe', 'label': 'Commercial Bank of Ethiopia (CBE)'},
-    {'key': 'telebirr', 'label': 'Telebirr'},
-]
-
-# The same accounts are shown in the app (PaymentVerificationScreen.kt). Keep them equal.
-PAYMENT_ACCOUNTS = {
-    'cbe': {'number': os.environ.get('CBE_ACCOUNT', '1000721803477'),
-            'holder': os.environ.get('PAYMENT_ACCOUNT_NAME', 'Ananya Bayable Balew')},
-    'telebirr': {'number': os.environ.get('TELEBIRR_NUMBER', '+251932176773'),
-                 'holder': os.environ.get('PAYMENT_ACCOUNT_NAME', 'Ananya Bayable Balew')},
-}
+PAYMENT_LABELS = {'cbe': 'Commercial Bank of Ethiopia (CBE)', 'telebirr': 'Telebirr'}
 
 PAYMENT_LINK_PATTERNS = {
     # The bank sends two kinds of links; only the second one contains the transaction ID.
@@ -211,38 +201,51 @@ PAYMENT_LINK_PATTERNS = {
     'telebirr': re.compile(r'^https://transactioninfo\.ethiotelecom\.et/receipt/\S+', re.IGNORECASE),
 }
 
-PAYMENT_ID_PATTERNS = {
-    'cbe': re.compile(r'^FT\d{4,}[A-Z0-9]{3,}$', re.IGNORECASE),
-    'telebirr': re.compile(r'^(?=.*\d)[A-Z]{2}[A-Z0-9]{6,14}$', re.IGNORECASE),
-}
+LINK_IN_TEXT = re.compile(r'https?://\S+', re.IGNORECASE)
+CBE_ID = re.compile(r'(?<![A-Z0-9])FT\d{4}[A-Z0-9]{6}', re.IGNORECASE)  # in links the end of the account number follows
+TELEBIRR_ID = re.compile(r'(?<![A-Z0-9])(?!ETB|FT\d)(?=[A-Z]*\d)[A-Z]{2}[A-Z0-9]{8}(?![A-Z0-9])')
+MAX_PROOF_LENGTH = 2000
 
 
-def is_valid_transaction_link(method_key, link):
-    pattern = PAYMENT_LINK_PATTERNS.get(method_key)
-    return bool(pattern and pattern.match(str(link or '').strip()))
-
-
-def is_valid_transaction_id(method_key, value):
-    pattern = PAYMENT_ID_PATTERNS.get(method_key)
-    return bool(pattern and pattern.match(str(value or '').strip()))
-
-
-def find_transaction_link(method_key, text):
-    """The receipt link inside a message; buyers often paste the whole bank SMS."""
-    for word in re.findall(r'https?://\S+', str(text or ''), re.IGNORECASE):
+def _receipt_link(text):
+    """(method, link) of the first CBE or Telebirr receipt link in the text."""
+    for word in LINK_IN_TEXT.findall(text):
         link = re.sub(r'^http:', 'https:', word.rstrip('.,;)'), flags=re.IGNORECASE)
-        if is_valid_transaction_link(method_key, link):
-            return link
-    return None
+        for method, pattern in PAYMENT_LINK_PATTERNS.items():
+            if pattern.match(link):
+                return method, link
+    return None, None
 
 
-def transaction_id_from_link(method_key, link):
-    """Telebirr links and one kind of CBE link contain the transaction ID, so there is no need to ask for it."""
-    if method_key == 'cbe':
-        found = re.search(r'[?&]id=(FT[A-Z0-9]{10})', link, re.IGNORECASE)  # the rest is the end of the account number
-        return found.group(1) if found and is_valid_transaction_id('cbe', found.group(1)) else None
-    candidate = re.split(r'[/?#]', link.split('/receipt/', 1)[-1])[0]
-    return candidate if is_valid_transaction_id(method_key, candidate) else None
+def _only_id(pattern, text):
+    """An ID that is not certain must not block another buyer, so two different ones count as none."""
+    found = {match.upper() for match in pattern.findall(text)}
+    return found.pop() if len(found) == 1 else None
+
+
+def read_payment_proof(text):
+    """What a payment SMS or a receipt link says, or None when the text is neither.
+
+    The buyer is never asked for the transaction ID. It is read here, when it is
+    there, so that one payment cannot buy two codes.
+    """
+    text = str(text or '').strip()[:MAX_PROOF_LENGTH]
+    method, link = _receipt_link(text)
+    words = LINK_IN_TEXT.sub(' ', text).strip()
+    is_message = len(words) >= 30 and sum(ch.isdigit() for ch in words) >= 3
+    if not link and not is_message:
+        return None
+    if method == 'telebirr':
+        tail = re.split(r'[/?#]', link.split('/receipt/', 1)[-1])[0].upper()
+        txid = tail if TELEBIRR_ID.fullmatch(tail) else _only_id(TELEBIRR_ID, words)
+    else:
+        txid = _only_id(CBE_ID, link or '') or _only_id(CBE_ID, words)
+        if not link:
+            method = 'cbe' if txid else None
+            if not txid:
+                txid = _only_id(TELEBIRR_ID, words)
+                method = 'telebirr' if txid else None
+    return {'method': method, 'link': link, 'txid': txid, 'sms': text if is_message else None}
 
 
 def is_plausible_name(value):
@@ -251,46 +254,8 @@ def is_plausible_name(value):
             and not any(ch.isdigit() for ch in text) and '/' not in text)
 
 
-def link_format_hint(method_key):
-    if method_key == 'cbe':
-        return 'https://mbreciept.cbe.com.et/<your-receipt-code>'
-    if method_key == 'telebirr':
-        return 'https://transactioninfo.ethiotelecom.et/receipt/<your-transaction-id>'
-    return 'the full receipt link'
-
-
-def id_format_hint(method_key):
-    if method_key == 'cbe':
-        return 'starts with FT, e.g. FT26222QKMBG'
-    if method_key == 'telebirr':
-        return '10 letters and digits, e.g. DG12AB34CD'
-    return 'your transaction ID'
-
-
-def get_payment_method(method_key):
-    for method in PAYMENT_METHODS:
-        if method['key'] == method_key:
-            return method
-    return None
-
-
-def build_pay_step(user_id, draft):
-    """Where to send the money, with a button that copies the account number."""
-    method = get_payment_method(draft.get('method'))
-    account = PAYMENT_ACCOUNTS[method['key']]
-    price = format_money(draft.get('priceCents') or get_product_price(draft.get('package')))
-    message = get_msg(user_id, 'pay_to', price, method['label'], account['number'], account['holder'])
-    return message, {'inline_keyboard': [
-        [{'text': '📋 ' + account['number'], 'copy_text': {'text': account['number']}}],
-        [{'text': get_msg(user_id, 'btn_change_method'), 'callback_data': 'change_method'}],
-    ]}
-
-
-def build_payment_method_keyboard():
-    rows = [[
-        {'text': method['label'], 'callback_data': 'method:%s' % method['key']}
-    ] for method in PAYMENT_METHODS]
-    return {'inline_keyboard': rows}
+def build_name_step(user_id, draft):
+    return get_msg(user_id, 'ask_name', format_money(draft.get('priceCents') or get_product_price(draft.get('package'))))
 
 
 # ---------------------------------------------------------------------------
@@ -662,6 +627,30 @@ def is_channel_member(user_id):
     member = reply.get('result') or {}
     status = str(member.get('status') or '').lower()
     return status in ('creator', 'administrator', 'member') or (status == 'restricted' and bool(member.get('is_member')))
+
+
+MEMBER_SEEN = {}  # user -> when Telegram last said they are a member, so not every message has to ask
+MEMBER_CACHE_SECONDS = 300
+_last_member_warning = 0
+
+
+def may_use_bot(user_id):
+    """Only members of the channel may use the bot.
+
+    When Telegram cannot say (the bot is not an administrator of the channel) people may
+    order, or every sale would stop, and the admin is told. Codes still wait for a real yes.
+    """
+    global _last_member_warning
+    if can_assign_vouchers(user_id) or time.time() - MEMBER_SEEN.get(str(user_id), 0) < MEMBER_CACHE_SECONDS:
+        return True
+    is_member = is_channel_member(user_id)
+    if is_member:
+        MEMBER_SEEN[str(user_id)] = time.time()
+    elif is_member is None and ADMIN_CHAT_ID and time.time() - _last_member_warning > 3600:
+        _last_member_warning = time.time()
+        send_message(ADMIN_CHAT_ID, '⚠️ I cannot check who is in %s, so people who did not join can use me. '
+                                    'Make me an administrator of the channel.' % os.environ.get('TELEGRAM_CHANNEL', '@temhiroapp_official'))
+    return is_member is not False
 
 
 def edit_message_reply_markup(chat_id, message_id, reply_markup=None):
@@ -1320,16 +1309,17 @@ LANGUAGES = {
 
 MESSAGES = {
     'en': {
-        'pay_to': 'Pay %s to this %s account:\n\n%s\n%s\n\nAfter you pay, send me the full name of the person who paid.',
+        'ask_name': 'Step 1 of 2\n\nSend me the full name of the person who paid.\n\nYou have not paid yet? Pay %s first. The app shows where to pay, on the payment page of your package.',
         'invalid_name': 'Please send only the full name of the person who paid, for example: Abebe Kebede.',
         'send_text': 'I can only read text here, not pictures or files.',
         'status_pending': 'We are checking your payment for %s (Request ID: %s). Your code will be sent to you here. You do not need to pay again.',
-        'help': 'How to buy a package:\n1. Send /start and choose your package\n2. Share your phone number\n3. Pay with CBE or Telebirr\n4. Send your receipt link here\n5. We check it and send you a code for the app\n\n/start - buy a package\n/myaccess - see your code or payment status\n/language - change language\n/cancel - stop and start again',
+        'help': 'How to buy a package:\n1. Send /start and choose your package\n2. Share your phone number\n3. Pay with CBE or Telebirr. The app shows where\n4. Send me the name of the person who paid, then the payment SMS\n5. We check it and send you a code for the app\n\n/start - buy a package\n/myaccess - see your code or payment status\n/language - change language\n/cancel - stop and start again',
         'channel_lock': '🎉 *Your payment for %s is approved!*\n\nOne last step to get your code:\n1. Join our channel @temhiroapp\\_official\n2. Come back and tap the second button',
+        'join_first': '👋 Welcome! This bot is only for members of our channel.\n\n1. Join @temhiroapp_official\n2. Come back and tap the second button',
+        'btn_joined': '✅ 2. I have joined',
         'btn_join': '📢 1. Join the channel',
         'btn_claim': '✅ 2. Get my code',
         'btn_language': '🌐 Change language',
-        'btn_change_method': '↩️ Change payment method',
         'btn_back': '🔙 Back',
         'choose_stream': '🎓 Freshman: choose your stream',
         'choose_plan': 'Choose your semester:',
@@ -1349,7 +1339,7 @@ MESSAGES = {
         'btn_confirm_ref': '✅ Yes, continue',
         'btn_cancel_ref': '❌ Cancel',
         'not_your_phone': 'That is not the phone number of this Telegram account. Please tap the "Share Phone Number" button to share your own number.',
-        'duplicate_txid': 'This transaction ID was already used for another purchase. Please check it and send the correct ID. If you think this is a mistake, contact support.',
+        'duplicate_payment': 'This payment was already used for another purchase. Please check it and send the correct SMS or receipt link. If you think this is a mistake, contact support.',
         'phone_saved': 'Thank you, your phone number is confirmed. Use this number with your code in the app. Send /myaccess to see your code.',
         'channel_first': 'Please join @temhiroapp_official first, then tap the button again.',
         'try_later': 'We could not check your channel membership right now. Please try again in a few minutes.',
@@ -1358,13 +1348,9 @@ MESSAGES = {
         'package_chosen': 'Package: %s\nPrice: %s\nPlease share your phone number using the button below:',
         'share_phone_btn': '📱 Share Phone Number',
         'invalid_phone': 'Please use the official "Share Phone Number" button below.',
-        'payment_method': 'How do you want to pay? Please select your payment method:',
-        'invalid_method': 'Invalid payment method. Please select using the buttons below.',
-        'ask_link': 'Send the full transaction receipt link of your payment.\nFormat: %s',
-        'invalid_link': 'That link does not look like a valid %s receipt.\nExpected format: %s\nPlease send the full link again.',
-        'ask_txid': 'Now send your transaction ID / Ref Number.\nFormat: %s',
-        'invalid_txid': 'That transaction ID does not look valid for %s.\nExpected format: %s\nPlease try again.',
-        'submitted_pending': 'Thank you! Your payment details were submitted for review (Request ID: %s). You will receive your voucher code here after approval.',
+        'ask_proof': 'Step 2 of 2\n\nSend me the SMS you got from CBE (the bank) or Telebirr after you paid:\n1. Open the SMS\n2. Copy the whole message\n3. Paste it here and send it\n\nNo SMS? Then send the receipt link.',
+        'invalid_proof': 'That does not look like a payment message. Please copy the whole SMS from CBE or Telebirr and paste it here, or send the full receipt link.',
+        'submitted_pending': 'Thank you! We are checking if your payment arrived (Request ID: %s). When it is confirmed, you get your code here.',
         'already_approved': 'You already have an approved purchase (Request ID: %s). Send /myaccess to view your voucher code.',
         'myaccess_redeemed': 'Your voucher was redeemed on %s.',
         'myaccess_voucher': 'Your voucher for %s:\nPhrase: %s',
@@ -1381,16 +1367,17 @@ MESSAGES = {
         'approved_pending_pool': 'Your payment for %s was approved! Our support team is assigning your voucher phrase shortly (Request ID: %s).',
     },
     'am': {
-        'pay_to': '%s ወደዚህ የ%s ሂሳብ ይክፈሉ:\n\n%s\n%s\n\nከከፈሉ በኋላ የከፈለውን ሰው ሙሉ ስም ይላኩልኝ።',
+        'ask_name': 'ደረጃ 1 ከ 2\n\nየከፈለውን ሰው ሙሉ ስም ይላኩልኝ።\n\nገና አልከፈሉም? መጀመሪያ %s ይክፈሉ። የት እንደሚከፍሉ በመተግበሪያው የጥቅልዎ የክፍያ ገጽ ላይ ይታያል።',
         'invalid_name': 'እባክዎ የከፈለውን ሰው ሙሉ ስም ብቻ ይላኩ። ምሳሌ: Abebe Kebede',
         'send_text': 'እዚህ ማንበብ የምችለው ጽሑፍ ብቻ ነው፣ ፎቶ ወይም ፋይል አይደለም።',
         'status_pending': 'ለ%s የከፈሉትን እያረጋገጥን ነው (ጥያቄ መለያ: %s)። ኮድዎ እዚሁ ይላክልዎታል። እንደገና መክፈል አያስፈልግም።',
-        'help': 'ፓኬጅ እንዴት ይገዛል:\n1. /start ይላኩና ፓኬጅ ይምረጡ\n2. ስልክ ቁጥርዎን ያጋሩ\n3. በCBE ወይም በቴሌብር ይክፈሉ\n4. የደረሰኙን ሊንክ እዚህ ይላኩ\n5. አረጋግጠን የመተግበሪያውን ኮድ እንልክልዎታለን\n\n/start - ፓኬጅ ለመግዛት\n/myaccess - ኮድዎን ወይም የክፍያዎን ሁኔታ ለማየት\n/language - ቋንቋ ለመቀየር\n/cancel - አቋርጦ እንደገና ለመጀመር',
+        'help': 'ፓኬጅ እንዴት ይገዛል:\n1. /start ይላኩና ፓኬጅ ይምረጡ\n2. ስልክ ቁጥርዎን ያጋሩ\n3. በCBE ወይም በቴሌብር ይክፈሉ። የት እንደሚከፍሉ መተግበሪያው ያሳያል\n4. የከፈለውን ሰው ስም፣ ከዚያ የክፍያውን SMS ይላኩልኝ\n5. አረጋግጠን የመተግበሪያውን ኮድ እንልክልዎታለን\n\n/start - ፓኬጅ ለመግዛት\n/myaccess - ኮድዎን ወይም የክፍያዎን ሁኔታ ለማየት\n/language - ቋንቋ ለመቀየር\n/cancel - አቋርጦ እንደገና ለመጀመር',
         'channel_lock': '🎉 *ለ%s የከፈሉት ክፍያ ጸድቋል!*\n\nኮድዎን ለማግኘት አንድ ነገር ብቻ ቀርቷል:\n1. ቻናላችንን @temhiroapp\\_official ይቀላቀሉ\n2. ተመልሰው ሁለተኛውን ቁልፍ ይጫኑ',
+        'join_first': '👋 እንኳን ደህና መጡ! ይህ ቦት ለቻናላችን አባላት ብቻ ነው።\n\n1. @temhiroapp_official ይቀላቀሉ\n2. ተመልሰው ሁለተኛውን ቁልፍ ይጫኑ',
+        'btn_joined': '✅ 2. ተቀላቅያለሁ',
         'btn_join': '📢 1. ቻናሉን ይቀላቀሉ',
         'btn_claim': '✅ 2. ኮዴን አምጣ',
         'btn_language': '🌐 ቋንቋ ቀይር',
-        'btn_change_method': '↩️ የክፍያ መንገድ ቀይር',
         'btn_back': '🔙 ተመለስ',
         'choose_stream': '🎓 ፍሬሽማን: ዘርፍዎን ይምረጡ',
         'choose_plan': 'ሴሚስተርዎን ይምረጡ:',
@@ -1413,19 +1400,15 @@ MESSAGES = {
         'btn_confirm_ref': '✅ አዎ፣ ቀጥል',
         'btn_cancel_ref': '❌ ሰርዝ',
         'not_your_phone': 'ይህ የዚህ ቴሌግራም መለያ ስልክ ቁጥር አይደለም። እባክዎ የራስዎን ቁጥር ለማጋራት "ስልክ ቁጥር ያጋሩ" የሚለውን ቁልፍ ይጫኑ።',
-        'duplicate_txid': 'ይህ የግብይት መለያ ቁጥር ለሌላ ግዢ ጥቅም ላይ ውሏል። እባክዎ አረጋግጠው ትክክለኛውን ይላኩ። ስህተት ነው ብለው ካመኑ ድጋፍ ሰጪውን ያነጋግሩ።',
+        'duplicate_payment': 'ይህ ክፍያ ለሌላ ግዢ ጥቅም ላይ ውሏል። እባክዎ አረጋግጠው ትክክለኛውን SMS ወይም የደረሰኝ ሊንክ ይላኩ። ስህተት ነው ብለው ካመኑ ድጋፍ ሰጪውን ያነጋግሩ።',
         'lang_select': 'እባክዎ የሚመርጡትን ቋንቋ ይምረጡ:',
         'start': 'እንኳን ወደ ተምህሮ የጥናት መተግበሪያ በደህና መጡ! ለመቀጠል እባክዎ ፓኬጅ ይምረጡ:',
         'package_chosen': 'ፓኬጅ: %s\nዋጋ: %s\nእባክዎ ከታች ያለውን ቁልፍ ተጠቅመው ስልክ ቁጥርዎን ያጋሩ:',
         'share_phone_btn': '📱 ስልክ ቁጥር ያጋሩ',
         'invalid_phone': 'እባክዎ ከታች ያለውን ይፋዊ "ስልክ ቁጥር ያጋሩ" ቁልፍ ይጠቀሙ።',
-        'payment_method': 'እንዴት መክፈል ይፈልጋሉ? እባክዎ የክፍያ መንገድ ይምረጡ:',
-        'invalid_method': 'የተሳሳተ የክፍያ መንገድ። እባክዎ ከታች ያሉትን ቁልፎች ይጠቀሙ።',
-        'ask_link': 'የክፍያዎን ደረሰኝ ሙሉ ሊንክ ይላኩ።\nቅርጸት: %s',
-        'invalid_link': 'የላኩት ሊንክ የ %s ደረሰኝ አይመስልም።\nየሚጠበቀው ቅርጸት: %s\nእባክዎ ሙሉውን ሊንክ እንደገና ይላኩ።',
-        'ask_txid': 'አሁን የግብይት መለያ ቁጥርዎን (Transaction ID / Ref Number) ይላኩ።\nቅርጸት: %s',
-        'invalid_txid': 'ያስገቡት የግብይት መለያ ቁጥር ለ %s ትክክለኛ አይመስልም።\nየሚጠበቀው ቅርጸት: %s\nእባክዎ እንደገና ይሞክሩ።',
-        'submitted_pending': 'እናመሰግናለን! የክፍያ ዝርዝርዎ ለግምገማ ቀርቧል (ጥያቄ መለያ: %s)። ሲጸድቅ የመቤዠያ ኮድዎን እዚሁ ይደርስዎታል።',
+        'ask_proof': 'ደረጃ 2 ከ 2\n\nከከፈሉ በኋላ ከCBE (ባንኩ) ወይም ከቴሌብር የደረሰዎትን SMS ይላኩልኝ:\n1. SMSውን ይክፈቱ\n2. ሙሉውን መልእክት ኮፒ ያድርጉ\n3. እዚህ ለጥፈው ይላኩ\n\nSMS የለዎትም? የደረሰኙን ሊንክ ይላኩ።',
+        'invalid_proof': 'ይህ የክፍያ መልእክት አይመስልም። እባክዎ ከCBE ወይም ከቴሌብር የመጣውን ሙሉ SMS ኮፒ አድርገው እዚህ ይለጥፉ፣ ወይም የደረሰኙን ሙሉ ሊንክ ይላኩ።',
+        'submitted_pending': 'እናመሰግናለን! ክፍያዎ መድረሱን እያረጋገጥን ነው (ጥያቄ መለያ: %s)። ሲረጋገጥ ኮድዎ እዚሁ ይደርስዎታል።',
         'already_approved': 'ቀደም ሲል የጸደቀ ግዢ አለዎት (ጥያቄ መለያ: %s)። የመቤዠያ ኮድዎን ለማየት /myaccess ይላኩ።',
         'myaccess_redeemed': 'የመቤዠያ ኮድዎ በ %s ተወስዷል።',
         'myaccess_voucher': 'ለ %s የመቤዠያ ኮድዎ:\nኮድ: %s',
@@ -1442,16 +1425,17 @@ MESSAGES = {
         'approved_pending_pool': 'ለ %s ያደረጉት ክፍያ ጸድቋል! የድጋፍ ቡድናችን የመቤዠያ ኮድዎን በቅርቡ ይልካል (ጥያቄ መለያ: %s)።',
     },
     'om': {
-        'pay_to': '%s gara herrega %s kanaatti kaffalaa:\n\n%s\n%s\n\nErga kaffaltanii booda maqaa guutuu nama kaffalee naaf ergaa.',
+        'ask_name': 'Tarkaanfii 1 / 2\n\nMaqaa guutuu nama kaffalee naaf ergaa.\n\nAmma iyyuu hin kaffalle? Dura %s kaffalaa. Bakki itti kaffaltan fuula kaffaltii paakeejii keessanii irratti appii keessatti ni mul\'ata.',
         'invalid_name': 'Maaloo maqaa guutuu nama kaffalee qofa ergaa. Fakkeenya: Abebe Kebede',
         'send_text': "Asitti barreeffama qofa dubbisuu danda'a, suuraa ykn faayilii miti.",
         'status_pending': 'Kaffaltii keessan kan %s mirkaneessaa jirra (ID Gaaffii: %s). Koodiin keessan asitti isiniif ergama. Irra deebitanii kaffaluun hin barbaachisu.',
-        'help': "Akkaataa paakeejii itti bitan:\n1. /start ergaatii paakeejii filadhaa\n2. Lakkoofsa bilbilaa keessan qoodaa\n3. CBE ykn Telebirr'n kaffalaa\n4. Linkii risiitii asitti ergaa\n5. Mirkaneessinee koodii appii isiniif ergina\n\n/start - paakeejii bitachuuf\n/myaccess - koodii ykn haala kaffaltii ilaaluuf\n/language - afaan jijjiiruuf\n/cancel - dhiisanii irra deebi'uuf",
+        'help': "Akkaataa paakeejii itti bitan:\n1. /start ergaatii paakeejii filadhaa\n2. Lakkoofsa bilbilaa keessan qoodaa\n3. CBE ykn Telebirr'n kaffalaa. Bakka itti kaffaltan appiin ni agarsiisa\n4. Maqaa nama kaffalee, sana booda SMS kaffaltii naaf ergaa\n5. Mirkaneessinee koodii appii isiniif ergina\n\n/start - paakeejii bitachuuf\n/myaccess - koodii ykn haala kaffaltii ilaaluuf\n/language - afaan jijjiiruuf\n/cancel - dhiisanii irra deebi'uuf",
         'channel_lock': "🎉 *Kaffaltiin keessan kan %s mirkanaa'eera!*\n\nKoodii argachuuf tarkaanfii tokko qofatu hafe:\n1. Chaanaalii keenya @temhiroapp\\_official ti makamaa\n2. Deebi'aatii furtuu lammaffaa tuqaa",
+        'join_first': '👋 Baga nagaan dhuftan! Bootiin kun miseensota chaanaalii keenyaa qofaaf.\n\n1. @temhiroapp_official ti makamaa\n2. Deebi\'aatii furtuu lammaffaa tuqaa',
+        'btn_joined': '✅ 2. Makameera',
         'btn_join': '📢 1. Chaanaalii makami',
         'btn_claim': '✅ 2. Koodii koo argachuu',
         'btn_language': '🌐 Afaan jijjiiri',
-        'btn_change_method': '↩️ Mala kaffaltii jijjiiri',
         'btn_back': '🔙 Duubatti',
         'choose_stream': '🎓 Freshman: damee keessan filadhaa',
         'choose_plan': 'Semisteera keessan filadhaa:',
@@ -1468,7 +1452,7 @@ MESSAGES = {
         'already_redeemed_ref': 'Lakkoofsi bittaa kun duraan itti fayyadamameera. Koodii keessan ilaaluuf /myaccess, paakeejii biraa bituuf /start ergaa.',
         'ref_summary': 'Ajaja keessan kan appii irraa:\n\nPaakeejii: %s\nGatii: %s\n\nKun sirriidhaa?',
         'not_your_phone': 'Kun lakkoofsa bilbilaa herrega Telegram kanaa miti. Maaloo lakkoofsa keessan qooduuf mallattoo "Lakkoofsa Bilbilaa Qoodaa" jedhu tuqaa.',
-        'duplicate_txid': "Lakkoofsi kaffaltii kun bittaa biraaf itti fayyadamameera. Maaloo mirkaneessaatii isa sirrii ergaa. Dogoggora yoo ta'e deeggarsa qunnamaa.",
+        'duplicate_payment': 'Kaffaltiin kun bittaa biraaf itti fayyadamameera. Maaloo mirkaneessaatii SMS ykn linkii risiitii sirrii ergaa. Dogoggora yoo ta\'e deeggarsa qunnamaa.',
         'phone_saved': "Galatoomaa, lakkoofsi bilbila keessanii mirkanaa'eera. Appii keessatti lakkoofsa kana koodii keessan wajjin fayyadamaa. Koodii keessan ilaaluuf /myaccess ergaa.",
         'channel_first': "Maaloo dura @temhiroapp_official seenaa, sana booda mallattoo sana irra deebi'aa tuqaa.",
         'try_later': "Amma miseensummaa chaanaalii keessan mirkaneessuu hin dandeenye. Maaloo daqiiqaa muraasa booda irra deebi'aa yaalaa.",
@@ -1480,13 +1464,9 @@ MESSAGES = {
         'package_chosen': 'Paakeejii: %s\nGatiisaa: %s\nMallaattoo gadii fayyadamuun lakkoofsa bilbila keessani qoodaa:',
         'share_phone_btn': '📱 Lakkoofsa Bilbilaa Qoodaa',
         'invalid_phone': 'Maaloo mallaattoo seeraa "Lakkoofsa Bilbilaa Qoodaa" jedhu gadii fayyadamaa.',
-        'payment_method': 'Akkaamitti kafaluu meedhu? Maaloo mala kafaltii keessani filadhaa:',
-        'invalid_method': 'Mali kafaltii dogoggoraa. Maaloo mallaattoowwan gadii fayyadamuun filadhaa.',
-        'ask_link': 'Linkii risiitii kafaltii keessinii guutuu ergaa.\nBifa: %s',
-        'invalid_link': 'Linkiin sun risiitii %s sirrii hin fakkaatu.\nBifa eegamu: %s\nMaaloo linkii guutuu ammas ergaa.',
-        'ask_txid': 'Aamma lakkoofsa kaffaltii (Transaction ID / Ref Number) ergaa.\nBifa: %s',
-        'invalid_txid': 'Lakkoofsi kaffaltii sun %s kuf sirrii hin fakkaatu.\nBifa eegamu: %s\nMaaloo ammas yaalaa.',
-        'submitted_pending': 'Galatoomaa! Odeeffannoon kafaltii keessanii madaalliif dhihaateera (ID Gaaffii: %s). Yeroo mirkanaa\'u koodii fayyadamaa asitti ni argattu.',
+        'ask_proof': 'Tarkaanfii 2 / 2\n\nSMS erga kaffaltanii booda CBE (baankii) ykn Telebirr irraa isin qaqqabe naaf ergaa:\n1. SMS sana banaa\n2. Ergaa guutuu waraabaa\n3. Asitti maxxansaatii ergaa\n\nSMS hin qabdanii? Linkii risiitii ergaa.',
+        'invalid_proof': 'Kun ergaa kaffaltii hin fakkaatu. Maaloo SMS guutuu CBE ykn Telebirr irraa dhufe waraabaatii asitti maxxansaa, ykn linkii risiitii guutuu ergaa.',
+        'submitted_pending': 'Galatoomaa! Kaffaltiin keessan ga\'uu isaa mirkaneessaa jirra (ID Gaaffii: %s). Yeroo mirkanaa\'u koodiin keessan asitti isiniif ergama.',
         'already_approved': 'Kafaltii mirkanaa\'e qabdu (ID Gaaffii: %s). Koodii keessan ilaaluuf /myaccess ergaa.',
         'myaccess_redeemed': 'Koodiin keessani Guyyaa %s irratti fudhatameera.',
         'myaccess_voucher': 'Koodii kaffaltii %s keessan:\nJecha Koodii: %s',
@@ -1503,16 +1483,17 @@ MESSAGES = {
         'approved_pending_pool': 'Kafaltiin keessan %s faana mirkanaa\'eera! Gareen deeggarsaa keenya dhiyootti koodii ergaa (ID Gaaffii: %s).',
     },
     'so': {
-        'pay_to': 'Ku bixi %s akoonkan %s:\n\n%s\n%s\n\nMarkaad bixiso ka dib, ii soo dir magaca buuxa ee qofka lacagta bixiyay.',
+        'ask_name': 'Tallaabo 1 / 2\n\nIi soo dir magaca buuxa ee qofka lacagta bixiyay.\n\nWeli ma bixin? Marka hore bixi %s. App-ku wuxuu ku tusayaa meesha laga bixiyo, bogga lacag bixinta ee xirmadaada.',
         'invalid_name': 'Fadlan soo dir oo keliya magaca buuxa ee qofka lacagta bixiyay. Tusaale: Abebe Kebede',
         'send_text': 'Halkan qoraal oo keliya ayaan akhrin karaa, ma akhrin karo sawir ama fayl.',
         'status_pending': 'Waxaan hubinaynaa lacagtii aad ku bixisay %s (ID Codsi: %s). Koodkaaga halkan ayaa laguugu soo diri doonaa. Uma baahnid inaad mar kale bixiso.',
-        'help': 'Sida loo iibsado xirmo:\n1. Soo dir /start oo dooro xirmada\n2. La wadaag lambarka taleefankaaga\n3. Ku bixi CBE ama Telebirr\n4. Halkan ku soo dir link-ga rasiidka\n5. Waan hubinaynaa, ka dibna koodka app-ka ayaan kuu soo diraynaa\n\n/start - iibso xirmo\n/myaccess - arag koodkaaga ama xaaladda lacagta\n/language - beddel luqadda\n/cancel - jooji oo dib u bilow',
+        'help': 'Sida loo iibsado xirmo:\n1. Soo dir /start oo dooro xirmada\n2. La wadaag lambarka taleefankaaga\n3. Ku bixi CBE ama Telebirr. App-ka ayaa ku tusaya meesha\n4. Ii soo dir magaca qofka bixiyay, ka dibna SMS-ka lacag bixinta\n5. Waan hubinaynaa, ka dibna koodka app-ka ayaan kuu soo diraynaa\n\n/start - iibso xirmo\n/myaccess - arag koodkaaga ama xaaladda lacagta\n/language - beddel luqadda\n/cancel - jooji oo dib u bilow',
         'channel_lock': '🎉 *Lacagtii aad ku bixisay %s waa la ansixiyay!*\n\nHal tallaabo ayaa ka hadhay si aad koodka u hesho:\n1. Ku biir kanaalkeena @temhiroapp\\_official\n2. Soo noqo oo taabo badhanka labaad',
+        'join_first': '👋 Soo dhowow! Bot-kan waxaa loogu talagalay oo keliya xubnaha kanaalkeena.\n\n1. Ku biir @temhiroapp_official\n2. Soo noqo oo taabo badhanka labaad',
+        'btn_joined': '✅ 2. Waan ku biiray',
         'btn_join': '📢 1. Ku biir kanaalka',
         'btn_claim': '✅ 2. Hel koodkayga',
         'btn_language': '🌐 Beddel luqadda',
-        'btn_change_method': '↩️ Beddel habka lacag bixinta',
         'btn_back': '🔙 Dib u noqo',
         'choose_stream': '🎓 Freshman: dooro qaybtaada',
         'choose_plan': 'Dooro simistarkaaga:',
@@ -1530,7 +1511,7 @@ MESSAGES = {
         'already_redeemed_ref': 'Tixraacan iibsiga hore ayaa loo isticmaalay. Soo dir /myaccess si aad u aragto koodkaaga, ama /start si aad u iibsato xirmo kale.',
         'ref_summary': 'Dalabkaaga app-ka:\n\nXirmo: %s\nQiimaha: %s\n\nMa sax baa?',
         'not_your_phone': 'Kani ma aha nambarka telefonka ee akoonkan Telegram. Fadlan taabo batoonka "La Wadaag Nambarka Telefonka" si aad u wadaagto nambarkaaga.',
-        'duplicate_txid': 'ID-gan lacag bixinta hore ayaa loogu isticmaalay iibsi kale. Fadlan hubi oo soo dir midka saxda ah. Haddii ay qalad tahay, la xiriir taageerada.',
+        'duplicate_payment': 'Lacag bixintan hore ayaa loogu isticmaalay iibsi kale. Fadlan hubi oo soo dir SMS-ka ama link-ga rasiidka ee saxda ah. Haddii ay qalad tahay, la xiriir taageerada.',
         'phone_saved': 'Mahadsanid, nambarkaaga telefonka waa la xaqiijiyay. App-ka gudihiisa ku isticmaal nambarkan iyo koodkaaga. Soo dir /myaccess si aad u aragto koodkaaga.',
         'channel_first': 'Fadlan marka hore ku biir @temhiroapp_official, dabadeed mar kale taabo batoonka.',
         'try_later': 'Hadda ma xaqiijin karno xubinnimadaada kanaalka. Fadlan isku day mar kale dhowr daqiiqo kadib.',
@@ -1541,13 +1522,9 @@ MESSAGES = {
         'package_chosen': 'Xirmo: %s\nQiimaha: %s\nFadlan la wadaag nambarkaaga telefonka adigoo kullanaya batoonka hoose:',
         'share_phone_btn': '📱 La Wadaag Nambarka Telefonka',
         'invalid_phone': 'Fadlan isticmaal batoonka rasmiga ah ee "La Wadaag Nambarka Telefonka" ee hoose.',
-        'payment_method': 'Sidaad u rabtaa inaad u bixiso? Fadlan dooro habka lacag bixinta:',
-        'invalid_method': 'Habka lacag bixinta ee saxda ahayn. Fadlan dooro adigoo isticmaalaya batoonada hoose.',
-        'ask_link': 'Soo dir xiriirka (link) rasiidka lacag bixinta buuxa.\nHabka: %s',
-        'invalid_link': 'Xiriirkaasi ma u muuqdo rasiidh %s oo sax ah.\nHabka la filayo: %s\nFadlan soo dir xiriirka buuxa markale.',
-        'ask_txid': 'Hada soo dir ID-ga maamulka / Nambarka tixraaca (Ref Number).\nHabka: %s',
-        'invalid_txid': 'ID-ga maamulkaasi ma u muuqdo mid sax ah %s.\nHabka la filayo: %s\nFadlan dib u doondoon marka kale.',
-        'submitted_pending': 'Waad mahadsan tahay! Faahfaahinta lacag bixintaada waxaa loo gudbiyay dib u eegis (ID Request: %s). Waxaad heli doontaa koodka voucher-kaaga halkan marka la ansixiyo.',
+        'ask_proof': 'Tallaabo 2 / 2\n\nIi soo dir SMS-ka aad ka heshay CBE (bangiga) ama Telebirr markaad bixisay ka dib:\n1. Fur SMS-ka\n2. Koobiyee fariinta oo dhan\n3. Halkan ku dheji oo soo dir\n\nSMS ma haysatid? Soo dir link-ga rasiidka.',
+        'invalid_proof': 'Taasi uma eka fariin lacag bixin. Fadlan koobiyee SMS-ka oo dhan ee ka yimid CBE ama Telebirr oo halkan ku dheji, ama soo dir link-ga rasiidka oo buuxa.',
+        'submitted_pending': 'Mahadsanid! Waxaan hubinaynaa in lacagtaadu soo gaartay (ID Codsi: %s). Marka la xaqiijiyo, koodkaaga halkan ayaad ka heli doontaa.',
         'already_approved': 'Waxaad horay u leedahay rasiidh la ansixiyay (ID Request: %s). Soo dir /myaccess si aad u eegto koodka voucher-kaaga.',
         'myaccess_redeemed': 'Voucher-kaaga waxaa la furay %s.',
         'myaccess_voucher': 'Voucher-kaaga %s:\nErayga: %s',
@@ -1564,16 +1541,17 @@ MESSAGES = {
         'approved_pending_pool': 'Lacag bixintaada ee %s waa la ansixiyay! Kooxda taageerada waxay kuu soo diri doonaan koodka voucher-ka dhowaan (ID Request: %s).',
     },
     'ti': {
-        'pay_to': '%s ናብዚ ናይ %s ሕሳብ ክፈሉ:\n\n%s\n%s\n\nድሕሪ ምኽፋልኩም ምሉእ ስም ናይቲ ዝኸፈለ ሰብ ስደዱለይ።',
+        'ask_name': 'ስጉምቲ 1 ካብ 2\n\nምሉእ ስም ናይቲ ዝኸፈለ ሰብ ስደዱለይ።\n\nክሳብ ሕጂ ኣይከፈልኩምን? መጀመርታ %s ክፈሉ። ኣበይ ከም እትኸፍሉ ኣብቲ መተግበሪ፣ ኣብ ገጽ ክፍሊት ናይ ጥቕልኹም ይርአ።',
         'invalid_name': 'በጃኹም ምሉእ ስም ናይቲ ዝኸፈለ ሰብ ጥራይ ስደዱ። ኣብነት: Abebe Kebede',
         'send_text': 'ኣብዚ ጽሑፍ ጥራይ እየ ከንብብ ዝኽእል፣ ስእሊ ወይ ፋይል ኣይኮነን።',
         'status_pending': 'ን%s ዝኸፈልክምዎ ነረጋግጽ ኣለና (መለለዪ ሕቶ: %s)። ኮድኩም ኣብዚ ክለኣኸልኩም እዩ። ዳግማይ ምኽፋል ኣየድልን።',
-        'help': 'ፓኬጅ ብኸመይ ይግዛእ:\n1. /start ስደዱ እሞ ፓኬጅ ምረጹ\n2. ቁጽሪ ስልክኹም ኣካፍሉ\n3. ብCBE ወይ ብቴሌብር ክፈሉ\n4. ሊንክ ናይ ደረሰኝ ኣብዚ ስደዱ\n5. ኣረጋጊጽና ኮድ ናይ መተግበሪ ክንሰደልኩም ኢና\n\n/start - ፓኬጅ ንምግዛእ\n/myaccess - ኮድኩም ወይ ኩነታት ክፍሊት ንምርኣይ\n/language - ቋንቋ ንምቕያር\n/cancel - ኣቋሪጽኩም ዳግማይ ንምጅማር',
+        'help': 'ፓኬጅ ብኸመይ ይግዛእ:\n1. /start ስደዱ እሞ ፓኬጅ ምረጹ\n2. ቁጽሪ ስልክኹም ኣካፍሉ\n3. ብCBE ወይ ብቴሌብር ክፈሉ። ኣበይ ከም እትኸፍሉ እቲ መተግበሪ የርኢ\n4. ስም ናይቲ ዝኸፈለ ሰብ፣ ድሕሪኡ SMS ናይ ክፍሊት ስደዱለይ\n5. ኣረጋጊጽና ኮድ ናይ መተግበሪ ክንሰደልኩም ኢና\n\n/start - ፓኬጅ ንምግዛእ\n/myaccess - ኮድኩም ወይ ኩነታት ክፍሊት ንምርኣይ\n/language - ቋንቋ ንምቕያር\n/cancel - ኣቋሪጽኩም ዳግማይ ንምጅማር',
         'channel_lock': '🎉 *ን%s ዝኸፈልክምዎ ክፍሊት ጸዲቑ!*\n\nኮድኩም ንምርካብ ሓደ ስጉምቲ ጥራይ ተሪፉ:\n1. ናብ ቻናልና @temhiroapp\\_official ተጸንበሩ\n2. ተመሊስኩም ነቲ ካልኣይ መልጎም ጠውቑ',
+        'join_first': '👋 እንቋዕ ብደሓን መጻእኩም! እዚ ቦት ንኣባላት ቻናልና ጥራይ እዩ።\n\n1. ናብ @temhiroapp_official ተጸንበሩ\n2. ተመሊስኩም ነቲ ካልኣይ መልጎም ጠውቑ',
+        'btn_joined': '✅ 2. ተጸንቢረ ኣለኹ',
         'btn_join': '📢 1. ናብ ቻናል ተጸንበሩ',
         'btn_claim': '✅ 2. ኮደይ ኣምጽእ',
         'btn_language': '🌐 ቋንቋ ቀይር',
-        'btn_change_method': '↩️ መንገዲ ክፍሊት ቀይር',
         'btn_back': '🔙 ተመለስ',
         'choose_stream': '🎓 ፍሬሽማን: ዘርፍኹም ምረጹ',
         'choose_plan': 'ሴሚስተርኩም ምረጹ:',
@@ -1591,7 +1569,7 @@ MESSAGES = {
         'already_redeemed_ref': 'እዚ መለለዪ ዕድጊ ኣቐዲሙ ተጠቒምሉ እዩ። ኮድኩም ንምርኣይ /myaccess፣ ካልእ ፓኬጅ ንምዕዳግ /start ልኣኹ።',
         'ref_summary': 'ካብ መተግበሪ ዝኣዘዝክምዎ:\n\nፓኬጅ: %s\nዋጋ: %s\n\nትኽክል ድዩ?',
         'not_your_phone': 'እዚ ናይዚ ቴሌግራም ኣካውንት ቁጽሪ ስልኪ ኣይኮነን። በጃኹም ናይ ገዛእ ርእስኹም ቁጽሪ ንምክፋል "ቁጽሪ ስልኺ ኣካፍል" ዝብል መላገቢ ጠውቑ።',
-        'duplicate_txid': 'እዚ መለለዪ ቁጽሪ ክፍሊት ንካልእ ዕድጊ ተጠቒምሉ እዩ። በጃኹም ኣረጋጊጽኩም እቲ ትኽክለኛ ልኣኹ። ጌጋ እንተኾይኑ ንደጋፊ ኣገልግሎት ኣዘራርቡ።',
+        'duplicate_payment': 'እዚ ክፍሊት ንካልእ ዕድጊ ተጠቒምሉ እዩ። በጃኹም ኣረጋጊጽኩም ትኽክለኛ SMS ወይ ሊንክ ደረሰኝ ስደዱ። ጌጋ እንተኾይኑ ንደጋፊ ኣገልግሎት ኣዘራርቡ።',
         'phone_saved': 'የቐንየልና፣ ቁጽሪ ስልክኹም ተረጋጊጹ ኣሎ። ኣብቲ መተግበሪ እዚ ቁጽሪ ምስ ኮድኩም ተጠቐሙ። ኮድኩም ንምርኣይ /myaccess ልኣኹ።',
         'channel_first': 'በጃኹም መጀመርታ ናብ @temhiroapp_official ተጸንበሩ፣ ድሕሪኡ ነቲ መላገቢ እንደገና ጠውቑ።',
         'try_later': 'ሕጂ ኣባልነትኩም ኣብቲ ቻነል ከነረጋግጽ ኣይከኣልናን። በጃኹም ድሕሪ ቁሩብ ደቓይቕ እንደገና ፈትኑ።',
@@ -1602,13 +1580,9 @@ MESSAGES = {
         'package_chosen': 'ፓኬጅ: %s\nዋጋ: %s\nበጃኹም ኣብ ታሕቲ ዘሎ መላገቢ ብምጥቃም ቁጽሪ ስልኽኩም ኣካፍሉ:',
         'share_phone_btn': '📱 ቁጽሪ ስልኺ ኣካፍል',
         'invalid_phone': 'በጃኹም ኣብ ታሕቲ ዘሎ ወግዓዊ "ቁጽሪ ስልኺ ኣካፍል" መላገቢ ይጠቀሙ።',
-        'payment_method': 'ብኸመይ ክትከፍሉ ትደልዩ? በጃኹም ናይ ክፍሊት መንገዲ ይረዩ:',
-        'invalid_method': 'ጌጋ ናይ ክፍሊት መንገዲ። በጃኹም ኣብ ታሕቲ ዘለው መላገቢታት ብምጥቃም ይረዩ።',
-        'ask_link': 'ምሉእ ናይ ክፍሊትኩም ደረሰኝ ሊንክ ይላኹ።\nቅዲ: %s',
-        'invalid_link': 'እቲ ዝላኣኽክምዎ ሊንክ ናይ %s ደረሰኝ ኣይመስልን።\nዝድለ ቅዲ: %s\nበጃኹም ምሉእ ሊንክ እንደገና ይላኹ።',
-        'ask_txid': 'ሕዚ ናይ መለለዪ ቁጽሪ ክፍሊትኩም (Transaction ID / Ref Number) ይላኹ።\nቅዲ: %s',
-        'invalid_txid': 'እቲ ዘእተወክምዎ ናይ መለለዪ ቁጽሪ ክፍሊት ን %s ትክክለኛ ኣይመስልን።\nዝድለ ቅዲ: %s\nበጃኹም እንደገና ይሞክሩ።',
-        'submitted_pending': 'የቐንየልና! ናይ ክፍሊት ዝርዝርኩም ንግምገማ ቐሪቡ ኣሎ (ጥያቄ መለያ: %s)። ምስ ጸደቐ ናይ መቤዠያ ኮድኩም ኣብዚ ክበጽሓኩም እዩ።',
+        'ask_proof': 'ስጉምቲ 2 ካብ 2\n\nድሕሪ ምኽፋልኩም ካብ CBE (ባንክ) ወይ ካብ ቴሌብር ዝመጸኩም SMS ስደዱለይ:\n1. ነቲ SMS ክፈትዎ\n2. ንምሉእ መልእኽቲ ኮፒ ግበሩ\n3. ኣብዚ ለጢፍኩም ስደዱ\n\nSMS የብልኩምን? ሊንክ ናይቲ ደረሰኝ ስደዱ።',
+        'invalid_proof': 'እዚ መልእኽቲ ክፍሊት ኣይመስልን። በጃኹም ካብ CBE ወይ ቴሌብር ዝመጸ ምሉእ SMS ኮፒ ጌርኩም ኣብዚ ለጥፉ፣ ወይ ምሉእ ሊንክ ናይቲ ደረሰኝ ስደዱ።',
+        'submitted_pending': 'የቐንየልና! ክፍሊትኩም ከም ዝበጽሐ ነረጋግጽ ኣለና (መለለዪ ሕቶ: %s)። ምስ ተረጋገጸ ኮድኩም ኣብዚ ክበጽሓኩም እዩ።',
         'already_approved': 'ኣቐዲሙ ዝጸደቐ ዓደግቲ ኣለኩም (ጥያቄ መለያ: %s)። ናይ መቤዠያ ኮድኩም ንምርኣይ /myaccess ይላኹ።',
         'myaccess_redeemed': 'ናይ መቤዠያ ኮድኩም ኣብ %s ተወሲዱ እዩ።',
         'myaccess_voucher': 'ናይ %s መቤዠያ ኮድኩም:\nኮድ: %s',
@@ -1738,26 +1712,32 @@ def escape_md(value):
     """Escape text for Telegram's Markdown so a name like some_user cannot break the message."""
     return re.sub(r'([_*`\[])', r'\\\1', str(value if value is not None else ''))
 
-def build_request_message(request, warning=None):
+def build_request_message(request, warnings=()):
     user = request.get('user') or {}
     phone = request.get('phone') or {}
     phone_text = phone.get('number') or 'n/a'
     phone_verified = ' (verified)' if phone.get('verified') else ' (unverified)'
     full_name = ('%s %s' % (user.get('firstName') or '', user.get('lastName') or '')).strip()
     ref_line = ('Purchase Ref: `%s`\n' % request.get('purchaseReference')) if request.get('purchaseReference') else ''
+    proof = [escape_md(request.get('transactionLink'))] if request.get('transactionLink') else []
+    if request.get('paymentSms'):
+        proof = ['*Payment SMS:*', escape_md(request['paymentSms'])]
     return '\n'.join([
-        '📌 *New Access Request Pending Review*',
-        'Request ID: `%s`' % request.get('requestId'),
-        '%sProduct/Package: %s (%s)' % (ref_line, escape_md(request.get('packageLabel')), format_money(request.get('priceCents'), request.get('currency'))),
-        'Payment Method: %s' % escape_md(request.get('paymentMethodLabel') or request.get('paymentMethod') or 'N/A'),
-        'Payer Name: %s' % escape_md(request.get('name') or full_name),
+        '📌 *Did you get this payment?*',
+        '',
+        '%s%s (*%s*)' % (ref_line, escape_md(request.get('packageLabel')), format_money(request.get('priceCents'), request.get('currency'))),
+        'Name of the person who paid: *%s*' % (escape_md(request.get('name') or full_name)),
+        'Paid with: %s' % escape_md(request.get('paymentMethodLabel') or 'not known, see the message'),
+        *(['Transaction ID: `%s`' % request['transactionId']] if request.get('transactionId') else []),
+        '',
+        *proof,
+        '',
         'Telegram User: %s (`%s`)' % (escape_md('@' + user['username']) if user.get('username') else 'no username', user.get('id')),
         'Phone: `%s`%s' % (phone_text, phone_verified),
-        'Transaction ID: `%s`' % request.get('transactionId'),
-        'Transaction Link: %s' % escape_md(request.get('transactionLink')),
+        'Request ID: `%s`' % request.get('requestId'),
+        *(['', *map(escape_md, warnings)] if warnings else []),
         '',
-        *([escape_md(warning), ''] if warning else []),
-        'Approve this request only after verifying the payment.',
+        'Look in your own CBE or Telebirr account first. An SMS can be edited.',
     ])
 
 def build_pending_message(request):
@@ -1781,6 +1761,16 @@ def build_approved_channel_lock_message(package_label, request_id, user_id=None)
         [{'text': get_msg(user_id, 'btn_join'), 'url': 'https://t.me/temhiroapp_official'}],
         [{'text': get_msg(user_id, 'btn_claim'), 'callback_data': 'claim_voucher:%s' % request_id}],
     ]}
+
+def build_join_first_message(user_id):
+    """The order made in the app travels in the button, so it opens after joining."""
+    reference = (_get_draft(user_id) or {}).get('waitingReference') or ''
+    return get_msg(user_id, 'join_first'), {'inline_keyboard': [
+        [{'text': get_msg(user_id, 'btn_join'), 'url': 'https://t.me/temhiroapp_official'}],
+        [{'text': get_msg(user_id, 'btn_joined'), 'callback_data': 'joined:%s' % reference[:20]}],
+        [{'text': get_msg(user_id, 'btn_language'), 'callback_data': 'change_lang'}],
+    ]}
+
 
 HIDDEN = '••••••••'
 
@@ -1822,15 +1812,17 @@ def build_pending_assignment_message(pending):
 def notify_admin(request):
     if not ADMIN_CHAT_ID:
         raise RuntimeError('Missing ADMIN_CHAT_ID in environment')
-    others = requests_with_transaction(request.get('transactionId'), request.get('requestId'))
-    warning = None
+    warnings = []
+    others = requests_with_same_payment(request, request.get('requestId'))
     if others:
-        warning = '⚠️ WARNING: this transaction ID is also used in request %s. Check who really paid.' % (
-            ', '.join(req.get('requestId') for req in others))
-    send_message(ADMIN_CHAT_ID, build_request_message(request, warning), parse_mode='Markdown', reply_markup={
+        warnings.append('⚠️ WARNING: this payment is also used in request %s. Check who really paid.' % (
+            ', '.join(req.get('requestId') for req in others)))
+    if any(not _receipt_link(link)[1] for link in LINK_IN_TEXT.findall(request.get('paymentSms') or '')):
+        warnings.append('⚠️ WARNING: there is a link in this message that is not from CBE or Telebirr. Do not open it.')
+    send_message(ADMIN_CHAT_ID, build_request_message(request, warnings), parse_mode='Markdown', reply_markup={
         'inline_keyboard': [[
-            {'text': '✅ Approve', 'callback_data': 'approve:%s' % request['requestId']},
-            {'text': '❌ Reject', 'callback_data': 'reject:%s' % request['requestId']},
+            {'text': '✅ Yes, I got it', 'callback_data': 'approve:%s' % request['requestId']},
+            {'text': '❌ No, I did not', 'callback_data': 'reject:%s' % request['requestId']},
         ]]
     })
 
@@ -2335,7 +2327,7 @@ def activate_voucher(phone, phrase):
 
 EXPORT_HEADERS = [
     'Request ID', 'Package', 'User', 'Telegram Username', 'User ID', 'Phone',
-    'Payment Method', 'Transaction ID', 'Transaction Link', 'Voucher Phrase',
+    'Payment Method', 'Transaction ID', 'Transaction Link', 'Payment SMS', 'Voucher Phrase',
     'Status', 'Approved At', 'Voucher Assigned At', 'Voucher Owner ID',
     'Owner Phone', 'Owner Name', 'Price (ETB)',
 ]
@@ -2416,6 +2408,7 @@ def write_excel_requests(file_path, requests, approved_map=None):
             req.get('paymentMethodLabel') or '',
             req.get('transactionId') or '',
             req.get('transactionLink') or '',
+            req.get('paymentSms') or '',
             (voucher or {}).get('phrase') if voucher else '',
             normalize_voucher_status(voucher) if voucher else req.get('status') or '',
             req.get('approvedAt') or '',
@@ -2551,6 +2544,7 @@ def _new_request(user_id, profile, package, phone):
         'paymentMethodLabel': None,
         'transactionLink': None,
         'transactionId': None,
+        'paymentSms': None,
         'createdAt': now,
         'updatedAt': now,
         'messageId': None,
@@ -2571,12 +2565,17 @@ def _new_draft(user_id):
         'name': None,
         'link': None,
         'txid': None,
+        'sms': None,
         'updatedAt': utcnow(),
     }
 
 
 def _get_draft(user_id):
-    return copy.deepcopy((read_json(USERS_FILE, default_users()).get('drafts') or {}).get(str(user_id)))
+    draft = copy.deepcopy((read_json(USERS_FILE, default_users()).get('drafts') or {}).get(str(user_id)))
+    if draft:
+        # Buyers who were in the middle of the older, longer steps continue at the matching new one.
+        draft['step'] = {'method': 'name', 'link': 'proof', 'txid': 'proof'}.get(draft.get('step'), draft.get('step'))
+    return draft
 
 
 def _save_draft(user_id, draft):
@@ -2611,10 +2610,11 @@ def _submit(data, user_id, draft):
         # What the buyer was told to pay, even if the price changed while they were paying
         'priceCents': draft.get('priceCents') or package['priceCents'],
         'paymentMethod': draft.get('method'),
-        'paymentMethodLabel': (get_payment_method(draft.get('method')) or {}).get('label'),
+        'paymentMethodLabel': PAYMENT_LABELS.get(draft.get('method')),
         'name': draft.get('name'),
         'transactionLink': draft.get('link'),
         'transactionId': draft.get('txid'),
+        'paymentSms': draft.get('sms'),
         'status': 'pending',
         'updatedAt': utcnow(),
     })
@@ -2627,14 +2627,21 @@ def _submit(data, user_id, draft):
 # ---------------------------------------------------------------------------
 
 
-def requests_with_transaction(txid, exclude_request_id=None):
-    """Requests, other than rejected ones, that already use this transaction ID."""
-    wanted = str(txid or '').strip().upper()
+def _payment_marks(request):
+    """Everything that tells one payment from another; two requests sharing any of it are the same payment."""
+    sms = ' '.join(str(request.get('paymentSms') or '').split()).casefold()
+    return {mark for mark in (('id', str(request.get('transactionId') or '').strip().upper()),
+                              ('link', str(request.get('transactionLink') or '').strip()),
+                              ('sms', sms)) if mark[1]}
+
+
+def requests_with_same_payment(request, exclude_request_id=None):
+    """Requests, other than rejected ones, that already use this payment."""
+    marks = _payment_marks(request)
     data = read_json(USERS_FILE, default_users())
     return [req for req in (data.get('requests') or {}).values()
-            if str(req.get('transactionId') or '').strip().upper() == wanted
-            and req.get('status') != 'rejected'
-            and req.get('requestId') != exclude_request_id]
+            if req.get('status') != 'rejected' and req.get('requestId') != exclude_request_id
+            and marks & _payment_marks(req)]
 
 
 def _start_from_purchase(user_id, purchase):
@@ -2671,19 +2678,29 @@ def _start_from_purchase(user_id, purchase):
     ]]}
 
 
-def _accept_transaction_id(user_id, draft, txid, from_link=False):
+def _accept_payment_proof(user_id, draft, text):
+    proof = read_payment_proof(text)
+    if not proof:
+        return draft, get_msg(user_id, 'invalid_proof'), None
+    payment = {'transactionId': proof['txid'], 'transactionLink': proof['link'], 'paymentSms': proof['sms']}
     if any(req.get('status') in PAID_STATUSES or str(req.get('userId')) == str(user_id)
-           for req in requests_with_transaction(txid)):
-        if not from_link:
-            return draft, get_msg(user_id, 'duplicate_txid'), None
-        # The ID came out of the link, so it is the link that must be sent again.
-        draft.update({'step': 'link', 'link': None, 'updatedAt': utcnow()})
-        _save_draft(user_id, draft)
-        return draft, '%s\n\n%s' % (get_msg(user_id, 'duplicate_txid'),
-                                    get_msg(user_id, 'ask_link', link_format_hint(draft.get('method')))), None
-    draft.update({'txid': txid.strip().upper(), 'step': 'done', 'updatedAt': utcnow()})
+           for req in requests_with_same_payment(payment)):
+        return draft, get_msg(user_id, 'duplicate_payment'), None
+    draft.update(proof, step='done', updatedAt=utcnow())
     _save_draft(user_id, draft)
     return draft, None, None
+
+
+def send_code(request_id):
+    """Send the buyer their code, hidden. Who left the channel has to join again first."""
+    req = get_request_by_id(request_id)
+    buyer = req.get('userId')
+    if is_channel_member(buyer):
+        text, keyboard = build_approved_message(req.get('packageLabel'), (req.get('voucher') or {}).get('phrase'), user_id=buyer,
+                                                phone_number=(req.get('phone') or {}).get('number'), request_id=request_id, shown='')
+    else:
+        text, keyboard = build_approved_channel_lock_message(req.get('packageLabel'), request_id, user_id=buyer)
+    return send_message(buyer, text, parse_mode='Markdown', reply_markup=keyboard)
 
 
 def send_access_status(chat_id):
@@ -2725,7 +2742,6 @@ def handle_draft_step(user, text):
     draft = _get_draft(user_id) or _new_draft(user_id)
     step = draft.get('step')
     message = None
-    reply_markup = None
     clean_text = str(text or '').strip()
 
     if step in ('package', 'ref_confirm') or clean_text.upper().startswith('TH-'):
@@ -2748,45 +2764,17 @@ def handle_draft_step(user, text):
     if step == 'phone':
         # A typed number is not proof of ownership, and the app only accepts a verified one.
         return draft, get_msg(user_id, 'invalid_phone'), build_phone_share_keyboard(user_id)
-    elif step == 'method':
-        method = get_payment_method(text)
-        if not method:
-            message = get_msg(user_id, 'invalid_method')
-            reply_markup = build_payment_method_keyboard()
-            return draft, message, reply_markup
-        draft.update({'method': method['key'], 'priceCents': get_product_price(draft.get('package')),
-                      'step': 'name', 'updatedAt': utcnow()})
-        _save_draft(user_id, draft)
-        return (draft,) + build_pay_step(user_id, draft)
-
     elif step == 'name':
         if not is_plausible_name(text):
             return draft, get_msg(user_id, 'invalid_name'), None
-        draft.update({'name': text.strip(), 'step': 'link', 'updatedAt': utcnow()})
+        draft.update({'name': text.strip(), 'step': 'proof', 'updatedAt': utcnow()})
         _save_draft(user_id, draft)
-        message = get_msg(user_id, 'ask_link', link_format_hint(draft.get('method')))
+        message = get_msg(user_id, 'ask_proof')
 
-    elif step == 'link':
-        method = draft.get('method')
-        link = find_transaction_link(method, text)
-        if not link:
-            message = get_msg(user_id, 'invalid_link', get_payment_method(method)['label'], link_format_hint(method))
-            return draft, message, None
-        draft.update({'link': link, 'step': 'txid', 'updatedAt': utcnow()})
-        txid = transaction_id_from_link(method, link)
-        if txid:
-            return _accept_transaction_id(user_id, draft, txid, from_link=True)
-        _save_draft(user_id, draft)
-        message = get_msg(user_id, 'ask_txid', id_format_hint(method))
+    elif step == 'proof':
+        return _accept_payment_proof(user_id, draft, clean_text)
 
-    elif step == 'txid':
-        method = draft.get('method')
-        if not is_valid_transaction_id(method, text):
-            message = get_msg(user_id, 'invalid_txid', get_payment_method(method)['label'], id_format_hint(method))
-            return draft, message, None
-        return _accept_transaction_id(user_id, draft, text)
-
-    return draft, message, reply_markup
+    return draft, message, None
 
 
 def build_already_approved_message(request):
@@ -2827,10 +2815,8 @@ def finalize_request(request_id, decision, admin_user):
         if req.get('status') != 'pending':
             return 'handled', req
         if decision == 'approved':
-            txid = str(req.get('transactionId') or '').strip().upper()
-            if txid and any(
-                    other is not req and other.get('status') in PAID_STATUSES
-                    and str(other.get('transactionId') or '').strip().upper() == txid
+            marks = _payment_marks(req)
+            if any(other is not req and other.get('status') in PAID_STATUSES and marks & _payment_marks(other)
                     for other in requests.values()):
                 return 'duplicate', req
         req['status'] = decision
@@ -3109,12 +3095,23 @@ def handle_message(update):
         return True
 
     command, _, argument = text.strip().partition(' ')
+    if chat.get('type', 'private') == 'private' and command.split('@')[0] != '/language' and not may_use_bot(chat_id):
+        reference = argument.strip() if argument.strip().upper().startswith('TH-') else ''
+        if reference:
+            _use_language_of_order(chat_id, get_purchase_by_reference(reference))
+            _save_draft(chat_id, dict(_new_draft(chat_id), waitingReference=reference))
+        elif command == '/start' and not _has_language(chat_id):
+            send_message(chat_id, get_msg(chat_id, 'lang_select'), reply_markup=build_language_keyboard())
+            return True
+        reply, keyboard = build_join_first_message(chat_id)
+        send_message(chat_id, reply, reply_markup=keyboard)
+        return True
+
     if command.split('@')[0] in ('/start', '/buy'):
         if argument.strip().upper().startswith('TH-'):
             return start_with_reference(user, chat_id, argument.strip())
         _save_draft(chat_id, _new_draft(chat_id))
-        profile = (read_json(USERS_FILE, default_users()).get('users') or {}).get(str(chat_id)) or {}
-        if profile.get('language'):
+        if _has_language(chat_id):
             send_message(chat_id, get_start_message(chat_id), reply_markup=build_package_keyboard(chat_id))
         else:
             send_message(chat_id, get_msg(chat_id, 'lang_select'), reply_markup=build_language_keyboard())
@@ -3219,8 +3216,8 @@ def handle_message(update):
         # Most often a screenshot of the receipt: say what is needed instead of staying silent.
         draft = _get_draft(chat_id) or {}
         reply = get_msg(chat_id, 'send_text')
-        if draft.get('step') == 'link':
-            reply += '\n\n' + get_msg(chat_id, 'ask_link', link_format_hint(draft.get('method')))
+        if draft.get('step') == 'proof':
+            reply += '\n\n' + get_msg(chat_id, 'ask_proof')
         send_message(chat_id, reply)
         return True
     if text.startswith('/'):
@@ -3243,14 +3240,31 @@ def handle_message(update):
     return True
 
 
+def _has_language(user_id):
+    return bool(((read_json(USERS_FILE, default_users()).get('users') or {}).get(str(user_id)) or {}).get('language'))
+
+
+def _use_language_of_order(user_id, purchase):
+    if purchase and purchase.get('language') and not _has_language(user_id):
+        set_user_lang(user_id, purchase['language'])
+
+
+def continue_order(user_id, chat_id):
+    """Go on where the buyer was, or show the packages when there is no order under way."""
+    step = (_get_draft(user_id) or {}).get('step')
+    if step in (None, 'package', 'submitted'):
+        _save_draft(user_id, _new_draft(user_id))
+        send_message(chat_id, get_start_message(user_id), reply_markup=build_package_keyboard(user_id))
+    else:
+        resume_draft(user_id, chat_id)
+
+
 def start_with_reference(user, chat_id, reference):
     """Open an order made in the app: its Buy button links to /start TH-XXXXX."""
     user_id = user.get('id') or chat_id
     purchase = get_purchase_by_reference(reference)
     if purchase:
-        profile = (read_json(USERS_FILE, default_users()).get('users') or {}).get(str(user_id)) or {}
-        if not profile.get('language') and purchase.get('language'):
-            set_user_lang(user_id, purchase['language'])
+        _use_language_of_order(user_id, purchase)
         _, message, keyboard = _start_from_purchase(user_id, purchase)
     else:
         _save_draft(user_id, _new_draft(user_id))
@@ -3287,11 +3301,12 @@ def handle_contact(update):
 
     draft.update({
         'phone': {'number': number, 'verified': True},
-        'step': 'method',
+        'step': 'name',
+        'priceCents': get_product_price(draft.get('package')),
         'updatedAt': utcnow(),
     })
     _save_draft(chat_id, draft)
-    send_message(chat_id, get_msg(chat_id, 'payment_method'), reply_markup=build_payment_method_keyboard())
+    send_message(chat_id, build_name_step(chat_id, draft), reply_markup={'remove_keyboard': True})
     return True
 
 
@@ -3304,14 +3319,10 @@ def resume_draft(user_id, chat_id):
         package = get_package_by_key(draft.get('package')) or {}
         message = get_msg(user_id, 'package_chosen', package.get('label'), format_money(get_product_price(draft.get('package'))))
         keyboard = build_phone_share_keyboard(user_id)
-    elif step == 'method':
-        message, keyboard = get_msg(user_id, 'payment_method'), build_payment_method_keyboard()
     elif step == 'name':
-        message, keyboard = build_pay_step(user_id, draft)
-    elif step == 'link':
-        message = get_msg(user_id, 'ask_link', link_format_hint(draft.get('method')))
-    elif step == 'txid':
-        message = get_msg(user_id, 'ask_txid', id_format_hint(draft.get('method')))
+        message = build_name_step(user_id, draft)
+    elif step == 'proof':
+        message = get_msg(user_id, 'ask_proof')
     else:
         _save_draft(user_id, _new_draft(user_id))
         message, keyboard = get_start_message(user_id), build_package_keyboard(user_id)
@@ -3340,13 +3351,12 @@ def handle_callback(update):
         answer_callback_query(callback_id)
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
+        if not may_use_bot(user.get('id')):
+            reply, keyboard = build_join_first_message(user.get('id'))
+            send_message(chat_id, reply, reply_markup=keyboard)
+            return True
         # Changing the language in the middle of a purchase must not lose the purchase.
-        step = (_get_draft(user.get('id')) or {}).get('step')
-        if step in (None, 'package', 'submitted'):
-            _save_draft(user.get('id'), _new_draft(user.get('id')))
-            send_message(chat_id, get_start_message(user.get('id')), reply_markup=build_package_keyboard(user.get('id')))
-        else:
-            resume_draft(user.get('id'), chat_id)
+        continue_order(user.get('id'), chat_id)
         return True
 
     if data == 'change_lang':
@@ -3354,15 +3364,25 @@ def handle_callback(update):
         send_message(chat_id, get_msg(chat_id, 'lang_select'), reply_markup=build_language_keyboard())
         return True
 
-    if data == 'change_method':
+    if data.startswith('joined:'):
+        MEMBER_SEEN.pop(str(user.get('id')), None)
+        if not may_use_bot(user.get('id')):
+            answer_callback_query(callback_id, get_msg(user.get('id'), 'channel_first'), show_alert=True)
+            return True
         answer_callback_query(callback_id)
-        draft = _get_draft(user.get('id')) or {}
-        if draft.get('step') in ('name', 'link', 'txid'):
-            draft.update({'step': 'method', 'method': None, 'link': None, 'updatedAt': utcnow()})
-            _save_draft(user.get('id'), draft)
-            if message_id:
-                edit_message_reply_markup(chat_id, message_id)
-            send_message(chat_id, get_msg(chat_id, 'payment_method'), reply_markup=build_payment_method_keyboard())
+        if message_id:
+            edit_message_reply_markup(chat_id, message_id)
+        reference = data.split(':', 1)[1]
+        if reference:
+            return start_with_reference(user, chat_id, reference)
+        continue_order(user.get('id'), chat_id)
+        return True
+
+    # Collecting and showing a code make their own, stricter check below.
+    if not data.startswith(('claim_voucher:', 'show_')) and not may_use_bot(user.get('id')):
+        answer_callback_query(callback_id)
+        reply, keyboard = build_join_first_message(user.get('id'))
+        send_message(chat_id, reply, reply_markup=keyboard)
         return True
 
     if data.startswith('copy_phone:'):
@@ -3478,23 +3498,12 @@ def handle_callback(update):
                      reply_markup=build_phone_share_keyboard(user.get('id')))
         return True
 
-    if data.startswith('method:'):
-        method_key = data.split(':', 1)[1]
-        method = get_payment_method(method_key)
-        if not method:
-            answer_callback_query(callback_id, 'Unknown method')
-            return True
-        draft = _get_draft(user.get('id')) or _new_draft(user.get('id'))
-        answer_callback_query(callback_id, method['label'])
-        if draft.get('step') != 'method':
-            return True
-        draft.update({'method': method['key'], 'priceCents': get_product_price(draft.get('package')),
-                      'step': 'name', 'updatedAt': utcnow()})
-        _save_draft(user.get('id'), draft)
+    if data == 'change_method' or data.startswith('method:'):
+        # Buttons under older messages; the bot does not ask for the payment method any more.
+        answer_callback_query(callback_id)
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
-        message_text, keyboard = build_pay_step(user.get('id'), draft)
-        send_message(chat_id, message_text, reply_markup=keyboard)
+        resume_draft(user.get('id'), chat_id)
         return True
 
     if data.startswith('approve:') and is_admin(user.get('id')):
@@ -3504,7 +3513,7 @@ def handle_callback(update):
             answer_callback_query(callback_id, 'Request not found')
             return True
         if outcome == 'duplicate':
-            answer_callback_query(callback_id, 'Not approved: this transaction ID already paid for another approved request.', show_alert=True)
+            answer_callback_query(callback_id, 'Not approved: this payment was already used for another approved request.', show_alert=True)
             return True
         # 'approved' without a voucher means an earlier attempt stopped halfway; finish it.
         if outcome == 'handled' and req.get('status') != 'approved':
@@ -3517,9 +3526,8 @@ def handle_callback(update):
 
         result = assign_voucher(request_id, user)
         if result in ('ok', 'already'):
-            txt, kb = build_approved_channel_lock_message(req.get('packageLabel'), request_id, user_id=req.get('userId'))
-            reached = send_message(req.get('userId'), txt, parse_mode='Markdown', reply_markup=kb)
-            answer_callback_query(callback_id, 'Approved! Telegram channel lock sent to user.')
+            reached = send_code(request_id)
+            answer_callback_query(callback_id, 'Approved! The code was sent to the buyer.')
             if not (reached or {}).get('ok'):
                 send_message(chat_id, '⚠️ I could not send a message to the buyer of request %s. They can get their code '
                                       'with /myaccess. Their phone: %s' % (request_id, (req.get('phone') or {}).get('number')))
@@ -3587,10 +3595,7 @@ def handle_callback(update):
         request_id = data.split(':', 1)[1]
         result = assign_voucher(request_id, user)
         if result == 'ok':
-            req = get_request_by_id(request_id)
-            if req:
-                txt, kb = build_approved_channel_lock_message(req.get('packageLabel'), request_id, user_id=req.get('userId'))
-                send_message(req.get('userId'), txt, parse_mode='Markdown', reply_markup=kb)
+            send_code(request_id)
             answer_callback_query(callback_id, 'Voucher assigned and sent')
             send_pending_summary(user)
         elif result == 'not_approved':
