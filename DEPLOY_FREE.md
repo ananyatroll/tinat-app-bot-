@@ -72,7 +72,32 @@ cd ~/tinat-app-bot- && git pull
 ```
 Then Web tab -> Reload. `data/` and `.env` are gitignored, never lost.
 
-## If Telegram calls fail with proxy errors
+## If Telegram calls fail with 403 "not in whitelist" (seen Dec 2026)
 
-Free accounts reach Telegram through a proxy; it is allowlisted but
-occasionally flaky. Reload the web app and check the error log first.
+`api.telegram.org` IS on the PythonAnywhere free allowlist
+(pythonanywhere.com/whitelist, checked 26 Dec 2026), and so is
+`*.workers.dev`. A 403 usually means the web worker is not using the
+free-account proxy: consoles get `http_proxy` from the environment,
+web workers often do not. `wsgi.py` in this repo now sets
+`http://proxy.server:3128` before importing the app. Fix order:
+
+1. `git pull` in a Bash console, re-copy `wsgi.py` into the Web tab
+   WSGI file, Reload, message the bot `/start`. This alone may fix it.
+2. Still 403: deploy the free Cloudflare Worker relay
+   (`cloudflare-relay/worker.js`, instructions in that file, no card,
+   100k requests/day). Set `TELEGRAM_API_BASE` and
+   `TELEGRAM_RELAY_SECRET` in `.env`, Reload. The bot then calls
+   `*.workers.dev` (allowlisted) and the Worker forwards to Telegram.
+   The secret header stops anyone else using your relay.
+3. Still stuck: ask PythonAnywhere to check the allowlist via
+   help.pythonanywhere.com "403 Forbidden errors" page / forum.
+   Note staff said Nov 2026 Telegram on free accounts is not
+   guaranteed, so the relay is the reliable free path.
+
+Other free no-card hosts checked Dec 2026, all worse for this bot:
+alwaysdata free (1 GB, persistent, but terms ban for-profit use -
+this bot sells packages), serv00 (FreeBSD shared, 3 GB, account
+deleted after 90 days no login), Koyeb (new accounts must buy Pro
+$29 since Feb 2026), Render free (sleeps, disk wiped - would need
+state moved to an external DB), Railway free ($5/month usage, disk
+not persistent without volume).

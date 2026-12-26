@@ -82,6 +82,16 @@ def _abs_path(value, default):
 _load_dotenv()
 
 TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN') or os.environ.get('BOT_TOKEN', '')
+# Base for Bot API calls. Default is Telegram directly. On hosts whose
+# outbound allowlist blocks api.telegram.org (PythonAnywhere free proxy
+# returning 403), point this at the Cloudflare Worker relay in
+# cloudflare-relay/worker.js, e.g.
+# TELEGRAM_API_BASE=https://tinat-relay.<account>.workers.dev
+# (.workers.dev is on the PythonAnywhere free allowlist.) The relay
+# requires the shared secret header below, so it is not an open proxy.
+TELEGRAM_API_BASE = (os.environ.get('TELEGRAM_API_BASE')
+                     or 'https://api.telegram.org').rstrip('/')
+TELEGRAM_RELAY_SECRET = os.environ.get('TELEGRAM_RELAY_SECRET', '')
 ADMIN_CHAT_ID = os.environ.get('ADMIN_CHAT_ID', '')
 SUPPORT_CHAT_ID = os.environ.get('SUPPORT_CHAT_ID') or ADMIN_CHAT_ID or ''
 DATA_DIR = _abs_path(os.environ.get('DATA_DIR'), os.path.join(BASE_DIR, 'data'))
@@ -561,7 +571,11 @@ def _http_session():
 def tg_call(method, timeout=30, **kwargs):
     if not TELEGRAM_BOT_TOKEN:
         return None
-    url = 'https://api.telegram.org/bot%s/%s' % (TELEGRAM_BOT_TOKEN, method)
+    url = '%s/bot%s/%s' % (TELEGRAM_API_BASE, TELEGRAM_BOT_TOKEN, method)
+    if TELEGRAM_RELAY_SECRET:
+        headers = dict(kwargs.pop('headers', None) or {})
+        headers['X-Relay-Secret'] = TELEGRAM_RELAY_SECRET
+        kwargs['headers'] = headers
     can_retry = 'files' not in kwargs
     while True:
         try:

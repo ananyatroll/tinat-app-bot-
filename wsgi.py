@@ -11,6 +11,14 @@ if PROJECT_HOME not in sys.path:
 
 os.chdir(PROJECT_HOME)
 
+# PythonAnywhere free accounts reach the internet only through this proxy.
+# Consoles get it from the environment, web workers often do not, which
+# shows up as 403 "not in whitelist" even for allowlisted api.telegram.org.
+# Setting it here (before flask_app imports requests) fixes direct calls;
+# harmless on paid accounts, where the proxy also works.
+for _var in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
+    os.environ.setdefault(_var, 'http://proxy.server:3128')
+
 from flask_app import application, register_webhook  # noqa: E402
 
 # Register (or refresh) the Telegram webhook once per worker start.
