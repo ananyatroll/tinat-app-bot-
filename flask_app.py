@@ -3123,11 +3123,7 @@ def handle_message(update):
         if reference:
             _use_language_of_order(chat_id, get_purchase_by_reference(reference))
             _save_draft(chat_id, dict(_new_draft(chat_id), waitingReference=reference))
-        elif command == '/start' and not _has_language(chat_id):
-            send_message(chat_id, get_msg(chat_id, 'lang_select'), reply_markup=build_language_keyboard())
-            return True
-        reply, keyboard = build_join_first_message(chat_id)
-        send_message(chat_id, reply, reply_markup=keyboard)
+        ask_to_join(chat_id)
         return True
 
     if command.split('@')[0] in ('/start', '/buy'):
@@ -3272,6 +3268,15 @@ def _use_language_of_order(user_id, purchase):
         set_user_lang(user_id, purchase['language'])
 
 
+def ask_to_join(chat_id):
+    """The language comes first, so the buyer can read why they have to join."""
+    if _has_language(chat_id):
+        message, keyboard = build_join_first_message(chat_id)
+    else:
+        message, keyboard = get_msg(chat_id, 'lang_select'), build_language_keyboard()
+    send_message(chat_id, message, reply_markup=keyboard)
+
+
 def continue_order(user_id, chat_id):
     """Go on where the buyer was, or show the packages when there is no order under way."""
     step = (_get_draft(user_id) or {}).get('step')
@@ -3375,8 +3380,7 @@ def handle_callback(update):
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
         if not may_use_bot(user.get('id')):
-            reply, keyboard = build_join_first_message(user.get('id'))
-            send_message(chat_id, reply, reply_markup=keyboard)
+            ask_to_join(chat_id)
             return True
         # Changing the language in the middle of a purchase must not lose the purchase.
         continue_order(user.get('id'), chat_id)
@@ -3404,8 +3408,7 @@ def handle_callback(update):
     # Collecting and showing a code make their own, stricter check below.
     if not data.startswith(('claim_voucher:', 'show_')) and not may_use_bot(user.get('id')):
         answer_callback_query(callback_id)
-        reply, keyboard = build_join_first_message(user.get('id'))
-        send_message(chat_id, reply, reply_markup=keyboard)
+        ask_to_join(chat_id)
         return True
 
     if data.startswith('copy_phone:'):

@@ -39,9 +39,10 @@ CBE_TRANSFER_SMS = ('Dear Abebe Kebede Alemu You have successfully transferred E
                     '(Sara Tesfaye Bekele). Service charge of ETB 0.50 and VAT(15%) of ETB 0.08 with total of ETB 1,301.08. Your current '
                     'balance is ETB 3.43. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/v2-abCDefGH1234  for feedback: '
                     'https://forms.gle/abcDEF123')
-TELEBIRR_SMS = ('Dear Abebe\nYou have transferred ETB 300.00 to Ananya (2519****6773) on 26/12/2026 10:15:00. Your transaction number is '
-                'DG12AB34CD. To download your payment information please click this link: '
-                'https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD.')
+TELEBIRR_SMS = ('Dear Abebe \nYou have transferred ETB 300.00 to Sara Tesfaye (2519****6773) on 26/12/2026 10:15:00. Your transaction number is '
+                'DG12AB34CD. The service fee is  ETB 0.87 and  15% VAT on the service fee is ETB 0.13. Your current E-Money Account  balance is '
+                'ETB 12.95. To download your payment information please click this link: '
+                'https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD.\n\nThank you for using telebirr\nEthio telecom')
 
 
 class BotTestCase(unittest.TestCase):
@@ -339,7 +340,7 @@ class Buying(BotTestCase):
         read = f.read_payment_proof
         self.assertEqual({k: read(cbe_sms())[k] for k in ('method', 'txid')}, {'method': 'cbe', 'txid': 'FT26222QKMBG'})
         self.assertEqual({k: read(TELEBIRR_SMS)[k] for k in ('method', 'txid')}, {'method': 'telebirr', 'txid': 'DG12AB34CD'})
-        self.assertEqual(read(TELEBIRR_SMS.rsplit(' ', 1)[0])['txid'], 'DG12AB34CD')
+        self.assertEqual(read(TELEBIRR_SMS.split('https')[0])['txid'], 'DG12AB34CD')
         self.assertEqual(read(cbe_sms().rsplit('\n', 1)[0])['txid'], 'FT26222QKMBG')
         # Links alone; one kind of bank link holds no ID
         self.assertEqual(read('http://transactioninfo.ethiotelecom.et/receipt/dg12ab34cd'),
@@ -515,7 +516,7 @@ class BuyerExperience(BotTestCase):
         self.assertEqual(self.texts(BUYER), [f.get_msg(BUYER, 'submitted_pending', req['requestId'])])
         question = self.texts(ADMIN)[0]
         for part in ('Did you get this payment', '*Name they typed:* Abebe Kebede', ', 300 ETB', '*Sender in the SMS:* Abebe',
-                     '*Amount sent:* 300.00 ETB', '*Receipt:* https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD'):
+                     '*Amount sent:* 300.00 ETB', '*Sent to:* Sara Tesfaye (2519…6773)', '*Receipt:* https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD'):
             self.assertIn(part, question)
         self.assertNotIn('WARNING', question)
 
@@ -563,8 +564,9 @@ class BuyerExperience(BotTestCase):
         self.client.post('/api/v1/android/purchase-request', json={
             'reference': 'TH-7F92K', 'productId': 'exit_exam_full', 'amount': 1, 'currency': 'ETB', 'language': 'am'})
         self.member_reply = {'ok': True, 'result': {'status': 'left'}}
-        self.say('/start')
-        self.assertEqual(self.texts(), [f.MESSAGES['en']['lang_select']])
+        for first in (lambda: self.say('/start'), lambda: self.say('hello'), lambda: self.tap('package:exit-exam')):
+            first()
+            self.assertEqual(self.texts(), [f.MESSAGES['en']['lang_select']])
         self.tap('lang:om')
         wall = [f.MESSAGES['om']['join_first']]
         self.assertEqual(self.texts(), wall)
