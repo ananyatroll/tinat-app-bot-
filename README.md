@@ -9,7 +9,7 @@ This bot collects a user's selected package, verified phone number, name, and pa
 - Never requires a Telegram username — the Telegram numeric user ID is the primary identity
 - Collects the phone number via Telegram's official contact-sharing button (a typed number or someone else's contact is refused)
 - Asks only for the name of the person who paid and the payment SMS (or the receipt link). The app shows where to pay, the bot does not. The transaction ID is read from the SMS or link when it is there and is never asked for
-- Asks the admin whether the payment arrived, with "Yes, I got it" / "No, I did not" buttons
+- Shows the admin the sender, amount and receipt link read from the SMS (the whole SMS when one of them is missing) and asks whether the payment arrived, with "Yes, I got it" / "No, I did not" buttons
 - Approving a payment immediately creates a voucher and sends it to the buyer
 - Warns the admin when a payment was already used or the SMS holds a strange link, and refuses to approve the same payment twice
 - Orders started in the Android app open here through `t.me/<bot>?start=TH-XXXXX`

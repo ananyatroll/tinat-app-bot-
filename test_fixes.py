@@ -35,6 +35,10 @@ def cbe_sms(txid='FT26222QKMBG'):
             'Ref No %s\nThank you for Banking with CBE!\nhttps://apps.cbe.com.et:100/?id=%s12345678' % (txid, txid))
 
 
+CBE_TRANSFER_SMS = ('Dear Abebe Kebede Alemu You have successfully transferred ETB 1,300.50 from account 1********1111 to account 1********2222 '
+                    '(Sara Tesfaye Bekele). Service charge of ETB 0.50 and VAT(15%) of ETB 0.08 with total of ETB 1,301.08. Your current '
+                    'balance is ETB 3.43. Thanks for Banking with CBE. https://mbreciept.cbe.com.et/v2-abCDefGH1234  for feedback: '
+                    'https://forms.gle/abcDEF123')
 TELEBIRR_SMS = ('Dear Abebe\nYou have transferred ETB 300.00 to Ananya (2519****6773) on 26/12/2026 10:15:00. Your transaction number is '
                 'DG12AB34CD. To download your payment information please click this link: '
                 'https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD.')
@@ -510,9 +514,24 @@ class BuyerExperience(BotTestCase):
                          ('Abebe Kebede', 'DG12AB34CD', 'pending', TELEBIRR_SMS))
         self.assertEqual(self.texts(BUYER), [f.get_msg(BUYER, 'submitted_pending', req['requestId'])])
         question = self.texts(ADMIN)[0]
-        for part in ('Did you get this payment', 'Abebe Kebede', '300 ETB', 'You have transferred ETB 300.00', 'DG12AB34CD'):
+        for part in ('Did you get this payment', '*Name they typed:* Abebe Kebede', ', 300 ETB', '*Sender in the SMS:* Abebe',
+                     '*Amount sent:* 300.00 ETB', '*Receipt:* https://transactioninfo.ethiotelecom.et/receipt/DG12AB34CD'):
             self.assertIn(part, question)
         self.assertNotIn('WARNING', question)
+
+    def test_admin_sees_sender_amount_and_receipt_of_a_bank_sms(self):
+        self.to_name_step()
+        self.say('Sara T')
+        self.say(CBE_TRANSFER_SMS)
+        question, = self.texts(ADMIN)
+        for part in ('*Name they typed:* Sara T', '*Sender in the SMS:* Abebe Kebede Alemu', '*Amount sent:* 1,300.50 ETB',
+                     '*Receipt:* https://mbreciept.cbe.com.et/v2-abCDefGH1234', '*Sent to:* 1…2222 (Sara Tesfaye Bekele)', 'CBE'):
+            self.assertIn(part, question)
+        self.assertNotRegex(question, r'\*[^*\n]*\\[^*\n]*\*')
+        for part in ('WARNING', 'forms.gle', 'current balance', 'Payment SMS'):
+            self.assertNotIn(part, question)
+        self.assertEqual(f.read_sms_details(cbe_sms()), {'sender': 'Abebe', 'amount': '300.00', 'receiver': None})
+        self.assertEqual(f.read_sms_details('hello'), {'sender': None, 'amount': None, 'receiver': None})
 
     def test_the_admins_answer_decides(self):
         yes = self.buy()
@@ -594,6 +613,7 @@ class BuyerExperience(BotTestCase):
         self.say('Abebe Kebede')
         self.say('You have paid ETB 300.00 to Temhiro, see https://evil.com/receipt for 26/12/2026')
         self.assertIn('Do not open it', self.texts(ADMIN)[0])
+        self.assertIn('You have paid ETB 300.00 to Temhiro', self.texts(ADMIN)[0])  # not all could be read, so all is shown
 
     def test_buyers_in_the_older_steps_can_go_on(self):
         for old, new in (('method', 'name'), ('name', 'name'), ('link', 'proof'), ('txid', 'proof')):

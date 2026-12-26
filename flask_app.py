@@ -248,6 +248,19 @@ def read_payment_proof(text):
     return {'method': method, 'link': link, 'txid': txid, 'sms': text if is_message else None}
 
 
+SMS_SENDER = re.compile(r'\bDear\s+([^\n,]{2,60}?)\s*(?=\byour?\b|,|\n|$)', re.IGNORECASE)
+SMS_AMOUNT = re.compile(r'\b(?:transferred|debited|paid|sent)\b[^\d\n]{0,30}?(?:ETB|Birr)\s*(\d[\d,]*(?:\.\d+)?)', re.IGNORECASE)
+SMS_RECEIVER = re.compile(r'\bto\s+(?:account\s+)?([^()\n]{1,60}?\s*\([^()\n]{1,60}\))', re.IGNORECASE)
+
+
+def read_sms_details(sms):
+    """Sender, amount and receiver as the bank or Telebirr wrote them; None for what is not found."""
+    text = LINK_IN_TEXT.sub(' ', str(sms or ''))
+    found = {key: pattern.search(text) for key, pattern in
+             (('sender', SMS_SENDER), ('amount', SMS_AMOUNT), ('receiver', SMS_RECEIVER))}
+    return {key: ' '.join(match.group(1).split()) if match else None for key, match in found.items()}
+
+
 def is_plausible_name(value):
     text = str(value or '').strip()
     return (3 <= len(text) <= 80 and sum(ch.isalpha() for ch in text) >= 3
@@ -1719,15 +1732,24 @@ def build_request_message(request, warnings=()):
     phone_verified = ' (verified)' if phone.get('verified') else ' (unverified)'
     full_name = ('%s %s' % (user.get('firstName') or '', user.get('lastName') or '')).strip()
     ref_line = ('Purchase Ref: `%s`\n' % request.get('purchaseReference')) if request.get('purchaseReference') else ''
-    proof = [escape_md(request.get('transactionLink'))] if request.get('transactionLink') else []
-    if request.get('paymentSms'):
-        proof = ['*Payment SMS:*', escape_md(request['paymentSms'])]
+    link, sms = request.get('transactionLink'), request.get('paymentSms')
+    details = read_sms_details(sms)
+    # Bold labels, plain values: Telegram allows no escaped sign inside bold text
+    proof = ['*%s:* %s' % (label, escape_md(value)) for label, value in (
+        ('Sender in the SMS', details['sender']),
+        ('Amount sent', details['amount'] and details['amount'] + ' ETB'),
+        ('Sent to', details['receiver'] and re.sub(r'\*+', '…', details['receiver']))) if value]
+    if link:
+        proof.append('*Receipt:* %s' % escape_md(link))
+    # The whole SMS only when something could not be read from it
+    if sms and not (details['sender'] and details['amount'] and link):
+        proof += ['', '*Payment SMS:*', escape_md(sms)]
     return '\n'.join([
         '📌 *Did you get this payment?*',
         '',
-        '%s%s (*%s*)' % (ref_line, escape_md(request.get('packageLabel')), format_money(request.get('priceCents'), request.get('currency'))),
-        'Name of the person who paid: *%s*' % (escape_md(request.get('name') or full_name)),
-        'Paid with: %s' % escape_md(request.get('paymentMethodLabel') or 'not known, see the message'),
+        '%s*Package:* %s, %s' % (ref_line, escape_md(request.get('packageLabel')), format_money(request.get('priceCents'), request.get('currency'))),
+        '*Name they typed:* %s' % (escape_md(request.get('name') or full_name)),
+        '*Paid with:* %s' % escape_md(request.get('paymentMethodLabel') or 'not known, see the message'),
         *(['Transaction ID: `%s`' % request['transactionId']] if request.get('transactionId') else []),
         '',
         *proof,
@@ -1817,7 +1839,8 @@ def notify_admin(request):
     if others:
         warnings.append('⚠️ WARNING: this payment is also used in request %s. Check who really paid.' % (
             ', '.join(req.get('requestId') for req in others)))
-    if any(not _receipt_link(link)[1] for link in LINK_IN_TEXT.findall(request.get('paymentSms') or '')):
+    # Real messages of the bank also end with a feedback link, so only a message without a receipt link is suspicious.
+    if not request.get('transactionLink') and LINK_IN_TEXT.search(request.get('paymentSms') or ''):
         warnings.append('⚠️ WARNING: there is a link in this message that is not from CBE or Telebirr. Do not open it.')
     send_message(ADMIN_CHAT_ID, build_request_message(request, warnings), parse_mode='Markdown', reply_markup={
         'inline_keyboard': [[
