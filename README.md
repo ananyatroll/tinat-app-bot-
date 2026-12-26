@@ -7,14 +7,15 @@ This bot collects a user's selected package, verified phone number, name, and pa
 - Shows an intro and package chooser from `/start`
 - Never requires a Telegram username — the Telegram numeric user ID is the primary identity
 - Collects the phone number via Telegram's official contact-sharing button (a typed number or someone else's contact is refused)
-- Validates the payment method (CBE / Telebirr), receipt link, and transaction ID before submitting
+- Validates the payment method (CBE / Telebirr), receipt link, and transaction ID before submitting. The ID is read from the link when the link contains it (Telebirr, and CBE links from `apps.cbe.com.et`)
 - Sends an approval request to the admin with Approve / Reject buttons
 - Approving a payment immediately creates a voucher for the buyer, who collects it after joining the channel
 - Warns the admin when a transaction ID was already used, and refuses to approve the same payment twice
 - Orders started in the Android app open here through `t.me/<bot>?start=TH-XXXXX`
 - Rejected payments are marked rejected and never issue a voucher
+- `/myaccess` shows every unused code, but only to members of the channel
 - Support can still assign a voucher to already-approved purchases that missed one (`/pending` or the Assign buttons)
-- Exports approved purchases to an `.xlsx` file (one sheet per package) with phone number, voucher code, voucher status, assigned time, and redeemed time
+- Exports purchases to `.xlsx` files (one per package and one with the totals) with phone number, voucher code, voucher status, assigned time, and redeemed time
 - Serves the redemption and activation API for the app (see [docs/voucher-redemption-contract.md](docs/voucher-redemption-contract.md))
 
 ## Flow
@@ -108,6 +109,8 @@ Example `PACKAGES_JSON`:
 - Voucher codes are created at random when a payment is approved. To hand out
   your own codes instead, send `/addvouchers <package> CODE1 CODE2 ...` to the
   bot; those are used first.
+- Up to 8 people are served at the same time. The data files are kept in memory
+  between changes, so only one copy of the bot may use a data folder.
 - The lists in `phrases/` are no longer used, because anyone who has seen this
   repository knows them. Never put codes in the repository.
 - Run the tests with `python -m unittest test_architecture test_fixes`.

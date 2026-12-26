@@ -19,12 +19,16 @@ Stops with Ctrl+C.
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+
+from waitress import serve
 
 import flask_app
 
 POLL_TIMEOUT_SECONDS = 50
 ALLOWED_UPDATES = ('message', 'callback_query')
 RETRY_DELAY_SECONDS = 5
+WORKERS = 8
 
 
 def _lock_path():
@@ -102,6 +106,11 @@ def verify_bot_token():
     failure obvious in the logs.
     """
     result = flask_app.tg_call('getMe')
+    while flask_app.TELEGRAM_BOT_TOKEN and result is None:
+        # No answer at all says nothing about the token, and the app still needs this server.
+        flask_app.logger.warning('Telegram cannot be reached yet; trying again.')
+        time.sleep(RETRY_DELAY_SECONDS)
+        result = flask_app.tg_call('getMe')
     if not result or not result.get('ok'):
         description = (result or {}).get('description') or ''
         flask_app.logger.error(
@@ -163,8 +172,30 @@ def process_update(update):
         flask_app.logger.exception('Error processing update %s', update_id)
 
 
+def _sender(update):
+    source = update.get('callback_query') or update.get('message') or {}
+    return (source.get('from') or {}).get('id') or update.get('update_id')
+
+
+def process_updates(updates, pool):
+    """Serve different people at the same time, and the messages of one person in order.
+
+    Returns when all are done, so Telegram sends them again if the bot stops halfway."""
+    by_sender = {}
+    for update in updates:
+        by_sender.setdefault(_sender(update), []).append(update)
+
+    def serve_one(own_updates):
+        for update in own_updates:
+            process_update(update)
+
+    for job in [pool.submit(serve_one, own) for own in by_sender.values()]:
+        job.result()
+
+
 def poll_forever():
     offset = 0
+    pool = ThreadPoolExecutor(WORKERS)
     flask_app.logger.info('Starting long polling (getUpdates mode) ...')
     while True:
         touch_poll_lock()
@@ -188,11 +219,8 @@ def poll_forever():
             continue
 
         updates = result.get('result') or []
-        for update in updates:
-            process_update(update)
-            update_id = update.get('update_id')
-            if update_id is not None:
-                offset = max(offset, update_id + 1)
+        process_updates(updates, pool)
+        offset = max([offset] + [update['update_id'] + 1 for update in updates if update.get('update_id') is not None])
 
 
 def main():
@@ -205,8 +233,12 @@ def main():
     port = int(flask_app.os.environ.get('PORT', '5000'))
 
     server_thread = threading.Thread(
-        target=flask_app.app.run,
-        kwargs={'host': host, 'port': port, 'threaded': True, 'use_reloader': False},
+        target=serve,
+        args=(flask_app.app,),
+        # The limits on guessing codes need the address of the student, which the host's proxy passes on.
+        kwargs={'host': host, 'port': port, 'threads': WORKERS, 'clear_untrusted_proxy_headers': False,
+                # Phones keep connections open; at the normal limit of 100 the server would stop answering.
+                'connection_limit': 1000, 'channel_timeout': 60, 'asyncore_use_poll': True},
         daemon=True,
         name='flask-redeem-api',
     )

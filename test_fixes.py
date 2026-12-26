@@ -128,7 +128,7 @@ class Security(BotTestCase):
         self.assertNotIn('911111111', self.client.get('/api/v1/purchases/' + ref).get_data(as_text=True))
 
     def test_token_is_not_logged(self):
-        with mock.patch.object(f.requests, 'post', side_effect=f.requests.ConnectionError('/bot1:FAKE/sendMessage failed')), \
+        with mock.patch.object(f.requests.Session, 'post', side_effect=f.requests.ConnectionError('/bot1:FAKE/sendMessage failed')), \
                 self.assertLogs(f.logger) as logs:
             REAL_TG_CALL('sendMessage')
         self.assertNotIn('1:FAKE', ' '.join(logs.output))
@@ -510,6 +510,163 @@ class Api(BotTestCase):
             self.assertEqual(self.activate('09111111%02d' % n, 'CODE%d' % n).status_code, 400)
         statuses = [self.activate('0922222222', 'X%d' % n, headers={'X-Forwarded-For': '9.9.9.%d, 1.1.1.1' % n}).status_code for n in range(6)]
         self.assertEqual(statuses[-1], 429)
+
+
+class Reliability(BotTestCase):
+    def test_reopening_a_paid_order_does_not_ask_for_money_again(self):
+        ref = f.create_purchase_request('exit_exam')
+        self.say('/start ' + ref)
+        self.tap('confirm_ref:' + ref)
+        req = self.pay()
+        self.say('/start ' + ref)
+        self.assertEqual(self.texts(), [f.build_status_pending_message(req)])
+        self.say('/start ' + ref, OTHER)
+        self.assertEqual(self.texts(), [f.MESSAGES['en']['already_redeemed_ref']])
+        self.tap('reject:' + req['requestId'], ADMIN)
+        self.say('/start ' + ref)
+        self.assertIn('Exit Exam', self.texts()[0])
+
+    def test_myaccess_shows_every_code_but_only_to_channel_members(self):
+        codes = []
+        for number, package in enumerate(('exit-exam', 'aau_uat')):
+            req = self.buy(package, txid='FT26222QKMB%d' % number)
+            self.tap('approve:' + req['requestId'], ADMIN)
+            codes.append(self.code_for(req))
+        self.say('/myaccess')
+        self.assertTrue(all(any(code in text for text in self.texts()) for code in codes))
+        for reply in ({'ok': True, 'result': {'status': 'left'}}, {'ok': False, 'description': 'x'}):
+            self.member_reply = reply
+            self.say('/myaccess')
+            self.assertEqual(len(self.texts()), 2)
+            self.assertFalse(any(code in str(self.sent) for code in codes))
+            self.assertIn('claim_voucher:', str(self.sent))
+
+    def test_code_from_support_also_waits_for_the_channel(self):
+        req = self.buy()
+        f.finalize_request(req['requestId'], 'approved', {'id': ADMIN})
+        self.tap('assign:' + req['requestId'], ADMIN)
+        self.assertNotIn(self.code_for(req), str(self.sent))
+        self.tap('claim_voucher:' + req['requestId'])
+        self.assertIn(self.code_for(req), self.texts()[0])
+
+    def test_both_kinds_of_cbe_links(self):
+        link = 'https://apps.cbe.com.et:100/?id=FT26222QKMBG12345678'
+        self.assertEqual(f.find_transaction_link('cbe', 'Dear Abebe, see %s. Thank you' % link), link)
+        self.assertEqual(f.transaction_id_from_link('cbe', link), 'FT26222QKMBG')
+        self.assertIsNone(f.transaction_id_from_link('cbe', 'https://mbreciept.cbe.com.et/abc'))
+        for bad in ('https://apps.cbe.com.et:100/', 'https://apps.cbe.com.et.evil.com/?id=FT26222QKMBG12345678'):
+            self.assertIsNone(f.find_transaction_link('cbe', bad))
+
+    def test_the_price_the_buyer_saw_is_the_price_recorded(self):
+        self.tap('package:exit-exam')
+        self.share('+251911111111')
+        self.tap('method:cbe')
+        self.assertIn('300 ETB', self.texts()[0])
+        f.set_product_price('exit-exam', 45000)
+        for text in ('Abebe Kebede', 'https://mbreciept.cbe.com.et/abc', 'FT26222QKMBG'):
+            self.say(text)
+        req, = f.read_json(f.USERS_FILE, {})['requests'].values()
+        self.assertEqual(req['priceCents'], 30000)
+
+    def test_admin_mistakes_do_not_break_the_menu(self):
+        for text in ('/addpackage %s | Long | 100' % ('x' * 60), '/addpackage a:b | Odd | 100', '/editprice exit-exam inf',
+                     '/editprice exit-exam nan'):
+            self.assertTrue(self.say(text, ADMIN))
+        self.assertEqual(len(f.load_packages()), len(f.DEFAULT_PACKAGES))
+        self.assertEqual(f.get_product_price('exit-exam'), 30000)
+        self.say('/addpackage mystery | Mystery | 100', ADMIN)
+        self.assertIn('does not know', self.texts()[0])
+        self.say('/addpackage euee_social | EUEE Social | 300', ADMIN)
+        self.assertNotIn('does not know', self.texts()[0])
+
+    def test_admin_hears_when_the_buyer_cannot_be_reached(self):
+        req = self.buy()
+        reply = self.fake_telegram
+        with mock.patch.object(f, 'tg_call', lambda m, **k: reply(m, **k) and
+                               {'ok': str((k.get('json') or {}).get('chat_id')) != str(BUYER)}):
+            self.tap('approve:' + req['requestId'], ADMIN)
+        self.assertIn('could not send', self.texts(ADMIN)[-1])
+
+    def test_reopened_alert_still_warns_about_a_reused_payment(self):
+        self.buy()
+        self.buy(uid=OTHER)
+        self.say('/pending', ADMIN)
+        self.assertEqual(sum('WARNING' in text for text in self.texts(ADMIN)), 2)
+
+    def test_long_messages_are_split(self):
+        text = '\n'.join('line %d' % n for n in range(1500)) + '\n' + 'y' * 9000
+        f.send_message(ADMIN, text, reply_markup={'inline_keyboard': []})
+        self.assertTrue(all(len(part) <= 4000 for part in self.texts()))
+        self.assertEqual(''.join(self.texts()).replace('\n', ''), text.replace('\n', ''))
+        self.assertEqual([m for m, p in self.sent if 'reply_markup' in p], ['sendMessage'])
+        self.assertIn('reply_markup', self.sent[-1][1])
+
+
+class Speed(BotTestCase):
+    def test_a_saved_change_is_seen_at_once_and_reads_do_not_leak(self):
+        f.set_user_lang(5, 'am')
+        self.assertEqual(f.get_user_lang(5), 'am')
+        with mock.patch.object(f, '_load_store', side_effect=AssertionError('read again')):
+            self.assertEqual(f.get_user_lang(5), 'am')
+        f.set_user_lang(5, 'om')
+        self.assertEqual(f.get_user_lang(5), 'om')
+        f._save_draft(5, f._new_draft(5))
+        f._get_draft(5)['step'] = 'changed'
+        self.assertEqual(f._get_draft(5)['step'], 'package')
+
+    def test_a_failed_change_is_not_remembered(self):
+        f.set_user_lang(5, 'am')
+
+        def broken(data):
+            data['users'].clear()
+            raise ValueError
+        with self.assertRaises(ValueError):
+            f.mutate_json(f.USERS_FILE, {}, broken)
+        self.assertEqual(f.get_user_lang(5), 'am')
+
+    def test_people_are_served_together_and_each_one_in_order(self):
+        together = threading.Barrier(3, timeout=10)
+        seen = []
+
+        def slow(update):
+            uid, number = update['message']['from']['id'], update['update_id']
+            if number < 3:
+                together.wait()  # passes only when three people are served at once
+            seen.append((uid, number))
+        updates = [{'update_id': n, 'message': {'from': {'id': n % 3 + 1}}} for n in range(9)]
+        with mock.patch.object(run_local, 'process_update', slow), run_local.ThreadPoolExecutor(8) as pool:
+            run_local.process_updates(updates, pool)
+        for uid in range(3):
+            self.assertEqual([n for who, n in seen if who == uid + 1], [uid, uid + 3, uid + 6])
+
+    def test_many_buyers_at_once_lose_nothing(self):
+        def buy(uid):
+            for text in ('/start', '/start'):
+                f.handle_message({'message': {'chat': {'id': uid}, 'from': {'id': uid, 'first_name': 'N%d' % uid}, 'text': text}})
+            f.create_purchase_request('exit_exam', user_id=uid)
+        with run_local.ThreadPoolExecutor(8) as pool:
+            list(pool.map(buy, range(100, 140)))
+        data = f.read_json(f.USERS_FILE, {})
+        self.assertEqual({u: data['users'][u]['firstName'] for u in data['users']}, {str(u): 'N%d' % u for u in range(100, 140)})
+        self.assertEqual(len(data['drafts']), 40)
+        self.assertEqual(len(f.read_json(f.PURCHASES_FILE, {})['purchases']), 40)
+
+    def test_telegram_is_asked_again_after_a_closed_connection_or_a_limit(self):
+        def reply(payload):
+            return mock.Mock(json=lambda: payload)
+        fine = {'ok': True, 'result': {}}
+        for first in (f.requests.ConnectionError('closed'), reply({'ok': False, 'error_code': 429, 'parameters': {'retry_after': 1}})):
+            with mock.patch.object(f.requests.Session, 'post', side_effect=[first, reply(fine)]), mock.patch.object(f.time, 'sleep'):
+                self.assertEqual(REAL_TG_CALL('sendMessage', json={}), fine)
+        # Telegram may have received this one already, so it is not sent twice
+        with mock.patch.object(f.requests.Session, 'post', side_effect=f.requests.ReadTimeout('slow')) as post:
+            self.assertIsNone(REAL_TG_CALL('sendMessage', json={}))
+        self.assertEqual(post.call_count, 1)
+
+    def test_a_short_telegram_outage_does_not_stop_the_server(self):
+        replies = iter([None, None, {'ok': True, 'result': {'username': 'x'}}])
+        with mock.patch.object(f, 'tg_call', lambda *a, **k: next(replies)), mock.patch.object(run_local.time, 'sleep'):
+            self.assertTrue(run_local.verify_bot_token())
 
 
 REAL_TG_CALL = f.tg_call

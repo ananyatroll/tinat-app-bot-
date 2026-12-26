@@ -196,7 +196,8 @@ PAYMENT_ACCOUNTS = {
 }
 
 PAYMENT_LINK_PATTERNS = {
-    'cbe': re.compile(r'^https://mbreciept\.cbe\.com\.et/\S+', re.IGNORECASE),
+    # The bank sends two kinds of links; only the second one contains the transaction ID.
+    'cbe': re.compile(r'^https://(mbreciept\.cbe\.com\.et/\S+|apps\.cbe\.com\.et(:\d+)?/\S*[?&]id=FT\S+)', re.IGNORECASE),
     'telebirr': re.compile(r'^https://transactioninfo\.ethiotelecom\.et/receipt/\S+', re.IGNORECASE),
 }
 
@@ -226,9 +227,10 @@ def find_transaction_link(method_key, text):
 
 
 def transaction_id_from_link(method_key, link):
-    """A Telebirr receipt link ends with the transaction ID, so there is no need to ask for it."""
-    if method_key != 'telebirr':
-        return None
+    """Telebirr links and one kind of CBE link contain the transaction ID, so there is no need to ask for it."""
+    if method_key == 'cbe':
+        found = re.search(r'[?&]id=(FT[A-Z0-9]{10})', link, re.IGNORECASE)  # the rest is the end of the account number
+        return found.group(1) if found and is_valid_transaction_id('cbe', found.group(1)) else None
     candidate = re.split(r'[/?#]', link.split('/receipt/', 1)[-1])[0]
     return candidate if is_valid_transaction_id(method_key, candidate) else None
 
@@ -266,7 +268,7 @@ def build_pay_step(user_id, draft):
     """Where to send the money, with a button that copies the account number."""
     method = get_payment_method(draft.get('method'))
     account = PAYMENT_ACCOUNTS[method['key']]
-    price = format_money(get_product_price(draft.get('package')))
+    price = format_money(draft.get('priceCents') or get_product_price(draft.get('package')))
     message = get_msg(user_id, 'pay_to', price, method['label'], account['number'], account['holder'])
     return message, {'inline_keyboard': [
         [{'text': '📋 ' + account['number'], 'copy_text': {'text': account['number']}}],
@@ -438,9 +440,30 @@ def _load_store(path, default):
     return data
 
 
+_STORE_CACHE = {}  # path -> (file signature, data)
+
+
+def _file_signature(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size, info.st_ino
+
+
 def read_json(path, default):
+    """The last saved state of a store. The result is shared: copy it before changing it.
+
+    The file is parsed again only after it was replaced. Every write replaces it
+    in one step, so reading needs no lock while nothing has changed."""
+    signature = _file_signature(path)
+    cached = _STORE_CACHE.get(path)
+    if cached and signature and cached[0] == signature:
+        return cached[1]
     with file_locked(path):
-        return _load_store(path, default)
+        data = _load_store(path, default)
+        _STORE_CACHE[path] = (_file_signature(path), data)
+    return data
 
 
 def _replace_file(source, target):
@@ -457,8 +480,10 @@ def _replace_file(source, target):
             time.sleep(0.05)
 
 
-def mutate_json(path, default, fn):
+def mutate_json(path, default, fn, durable=True):
     """Atomically read -> mutate -> write a JSON file under a file lock.
+
+    durable=False skips the backup and the wait for the disk, for data that may be lost.
 
     fn(data) may return anything; it is returned unchanged. Lock order when
     nesting: USERS_FILE first, then any other store, never the reverse."""
@@ -468,10 +493,13 @@ def mutate_json(path, default, fn):
         os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
         tmp_path = path + '.tmp'
         with open(tmp_path, 'w', encoding='utf-8') as fh:
-            json.dump(data, fh, indent=2, ensure_ascii=False)
+            fh.write(json.dumps(data, ensure_ascii=False))  # indenting would take several times longer
             fh.flush()
-            os.fsync(fh.fileno())
+            if durable:
+                os.fsync(fh.fileno())
         _replace_file(tmp_path, path)
+        if not durable:
+            return result
         shutil.copyfile(path, path + '.bak.tmp')
         _replace_file(path + '.bak.tmp', path + '.bak')
         return result
@@ -508,11 +536,11 @@ def record_update(update_id):
         return False
 
     try:
-        return mutate_json(PROCESSED_UPDATES_FILE, {}, _record)
+        return mutate_json(PROCESSED_UPDATES_FILE, {}, _record, durable=False)
     except CorruptStoreError:
         # Only a list of seen update ids, so starting it again loses nothing.
         os.remove(PROCESSED_UPDATES_FILE)
-        return mutate_json(PROCESSED_UPDATES_FILE, {}, _record)
+        return mutate_json(PROCESSED_UPDATES_FILE, {}, _record, durable=False)
 
 
 # ---------------------------------------------------------------------------
@@ -520,24 +548,45 @@ def record_update(update_id):
 # ---------------------------------------------------------------------------
 
 
+_http = threading.local()
+
+
+def _http_session():
+    """One open connection per thread: a new one for every message costs an extra round trip or two."""
+    if not hasattr(_http, 'session'):
+        _http.session = requests.Session()
+    return _http.session
+
+
 def tg_call(method, timeout=30, **kwargs):
     if not TELEGRAM_BOT_TOKEN:
         return None
     url = 'https://api.telegram.org/bot%s/%s' % (TELEGRAM_BOT_TOKEN, method)
-    try:
-        response = requests.post(url, timeout=timeout, **kwargs)
-        payload = response.json()
-        if not payload.get('ok'):
-            logger.warning('Telegram %s error: %s', method, payload)
+    can_retry = 'files' not in kwargs
+    while True:
+        try:
+            payload = _http_session().post(url, timeout=(10, timeout), **kwargs).json()
+        except requests.RequestException as exc:
+            # Telegram closes idle connections, which shows only when the next message is sent.
+            if can_retry and isinstance(exc, requests.ConnectionError) and not isinstance(exc, requests.Timeout):
+                can_retry = False
+                continue
+            # The exception text contains the request URL, which includes the token.
+            logger.warning('Telegram %s network error: %s', method,
+                           str(exc).replace(TELEGRAM_BOT_TOKEN, '<token>'))
+            return None
+        except ValueError:
+            logger.warning('Telegram %s returned an unreadable response', method)
+            return None
+        if payload.get('ok'):
+            return payload
+        wait = (payload.get('parameters') or {}).get('retry_after')
+        if can_retry and wait and wait <= 30:
+            can_retry = False
+            time.sleep(wait)
+            continue
+        logger.warning('Telegram %s error: %s', method, payload)
         return payload
-    except requests.RequestException as exc:
-        # The exception text contains the request URL, which includes the token.
-        logger.warning('Telegram %s network error: %s', method,
-                       str(exc).replace(TELEGRAM_BOT_TOKEN, '<token>'))
-        return None
-    except ValueError:
-        logger.warning('Telegram %s returned an unreadable response', method)
-        return None
 
 
 def _tg_text_call(method, params):
@@ -549,7 +598,26 @@ def _tg_text_call(method, params):
     return result
 
 
+MAX_MESSAGE_LENGTH = 4000  # Telegram refuses more than 4096
+
+
+def _split_text(text):
+    parts = ['']
+    for line in str(text).split('\n'):
+        while len(line) > MAX_MESSAGE_LENGTH:
+            parts.append(line[:MAX_MESSAGE_LENGTH])
+            line = line[MAX_MESSAGE_LENGTH:]
+        if len(parts[-1]) + len(line) + 1 > MAX_MESSAGE_LENGTH:
+            parts.append(line)
+        else:
+            parts[-1] = parts[-1] + '\n' + line if parts[-1] else line
+    return [part for part in parts if part.strip()]
+
+
 def send_message(chat_id, text, reply_markup=None, parse_mode=None):
+    *first, text = _split_text(text) or ['']
+    for part in first:
+        _tg_text_call('sendMessage', dict(chat_id=chat_id, text=part, **({'parse_mode': parse_mode} if parse_mode else {})))
     params = {'chat_id': chat_id, 'text': text}
     if reply_markup is not None:
         params['reply_markup'] = reply_markup
@@ -568,6 +636,18 @@ def answer_callback_query(callback_query_id, text=None, show_alert=False):
 def get_chat_member(chat_id, user_id):
     params = {'chat_id': chat_id, 'user_id': user_id}
     return tg_call('getChatMember', json=params)
+
+
+def is_channel_member(user_id):
+    """True or False, or None when Telegram does not say: it only tells an administrator of the channel."""
+    channel = os.environ.get('TELEGRAM_CHANNEL', '@temhiroapp_official')
+    reply = get_chat_member(channel, user_id)
+    if not reply or not reply.get('ok'):
+        logger.error('Cannot check membership of %s: %s', channel, (reply or {}).get('description'))
+        return None
+    member = reply.get('result') or {}
+    status = str(member.get('status') or '').lower()
+    return status in ('creator', 'administrator', 'member') or (status == 'restricted' and bool(member.get('is_member')))
 
 
 def edit_message_reply_markup(chat_id, message_id, reply_markup=None):
@@ -1699,9 +1779,14 @@ def build_pending_assignment_message(pending):
                         user.get('username') or 'no_username', phone, verified))
     return '\n'.join(lines)
 
-def notify_admin(request, warning=None):
+def notify_admin(request):
     if not ADMIN_CHAT_ID:
         raise RuntimeError('Missing ADMIN_CHAT_ID in environment')
+    others = requests_with_transaction(request.get('transactionId'), request.get('requestId'))
+    warning = None
+    if others:
+        warning = '⚠️ WARNING: this transaction ID is also used in request %s. Check who really paid.' % (
+            ', '.join(req.get('requestId') for req in others))
     send_message(ADMIN_CHAT_ID, build_request_message(request, warning), parse_mode='Markdown', reply_markup={
         'inline_keyboard': [[
             {'text': '✅ Approve', 'callback_data': 'approve:%s' % request['requestId']},
@@ -1762,21 +1847,14 @@ def add_vouchers(pool_key, codes):
     return mutate_json(VOUCHERS_FILE, default_vouchers(), _add)
 
 
-def get_voucher_for_user(user_id):
-    """The user's newest unused voucher, or their newest redeemed one."""
-    data = read_json(VOUCHERS_FILE, default_vouchers())
-    issued = data.get('issued') or {}
-    entries = []
-    for entry in issued.values():
-        if str(entry.get('ownerId')) != str(user_id):
-            continue
-        status = normalize_voucher_status(entry)
-        if status in ('assigned', 'issued', 'redeemed'):
-            entries.append(entry)
-    if not entries:
-        return None
+def get_vouchers_for_user(user_id):
+    """The user's vouchers: unused ones first, then the newest first."""
+    issued = read_json(VOUCHERS_FILE, default_vouchers()).get('issued') or {}
+    entries = [entry for entry in issued.values()
+               if str(entry.get('ownerId')) == str(user_id)
+               and normalize_voucher_status(entry) in ('assigned', 'issued', 'redeemed')]
     entries.sort(key=lambda item: (not item.get('redeemed'), str(item.get('assignedAt') or '')), reverse=True)
-    return entries[0]
+    return entries
 
 
 def normalize_voucher_status(entry):
@@ -2386,16 +2464,21 @@ def _autofit_excel(ws):
 # ---------------------------------------------------------------------------
 
 
-def _store_user_profile(data, user):
+def remember_user(user):
+    """Save the buyer's Telegram name, but only when it is new or changed: every write is slow."""
     uid = str(user.get('id'))
-    users = data.setdefault('users', {})
-    users.setdefault(uid, {}).update({
+    profile = {
         'firstName': user.get('first_name') or user.get('firstName') or '',
         'lastName': user.get('last_name') or user.get('lastName') or '',
         'username': user.get('username') or '',
         'languageCode': user.get('language_code') or '',
-        'lastSeen': utcnow(),
-    })
+    }
+    today = utcnow()[:10]
+    known = _get_user_profile(read_json(USERS_FILE, default_users()), uid)
+    if str(known.get('lastSeen') or '')[:10] == today and all(known.get(k) == v for k, v in profile.items()):
+        return
+    mutate_json(USERS_FILE, default_users(),
+                lambda data: data.setdefault('users', {}).setdefault(uid, {}).update(profile, lastSeen=utcnow()))
 
 
 def _get_user_profile(data, user_id):
@@ -2453,7 +2536,7 @@ def _new_draft(user_id):
 
 
 def _get_draft(user_id):
-    return (read_json(USERS_FILE, default_users()).get('drafts') or {}).get(str(user_id))
+    return copy.deepcopy((read_json(USERS_FILE, default_users()).get('drafts') or {}).get(str(user_id)))
 
 
 def _save_draft(user_id, draft):
@@ -2485,6 +2568,8 @@ def _submit(data, user_id, draft):
     request = _new_request(user_id, profile, package, phone)
     request.update({
         'purchaseReference': draft.get('purchaseReference'),
+        # What the buyer was told to pay, even if the price changed while they were paying
+        'priceCents': draft.get('priceCents') or package['priceCents'],
         'paymentMethod': draft.get('method'),
         'paymentMethodLabel': (get_payment_method(draft.get('method')) or {}).get('label'),
         'name': draft.get('name'),
@@ -2516,6 +2601,15 @@ def _start_from_purchase(user_id, purchase):
     """Begin a draft for a purchase made in the app and ask the buyer to confirm it."""
     if purchase.get('status') in ('approved', 'redeemed', 'delivered'):
         return _get_draft(user_id) or _new_draft(user_id), get_msg(user_id, 'already_redeemed_ref'), None
+
+    if purchase.get('status') == 'submitted':
+        # Already paid and waiting for the admin: asking for the money again would be wrong.
+        requests = read_json(USERS_FILE, default_users()).get('requests') or {}
+        waiting = next((req for req in requests.values() if req.get('status') == 'pending'
+                        and req.get('purchaseReference') == purchase.get('purchaseReference')
+                        and str(req.get('userId')) == str(user_id)), None)
+        message = build_status_pending_message(waiting) if waiting else get_msg(user_id, 'already_redeemed_ref')
+        return _get_draft(user_id) or _new_draft(user_id), message, None
 
     package = get_package_by_key(purchase.get('productId'))
     if not package:
@@ -2556,25 +2650,31 @@ def send_access_status(chat_id):
     """Tell a buyer where they stand: their code, a payment being checked, or nothing yet."""
     requests = read_json(USERS_FILE, default_users()).get('requests') or {}
     latest = _latest_request_for_user(requests, chat_id) or {}
-    voucher = get_voucher_for_user(chat_id)
+    vouchers = get_vouchers_for_user(chat_id)
     if latest.get('status') == 'pending':
         send_message(chat_id, build_status_pending_message(latest))
     elif latest.get('status') in ('approved', 'pending_assignment'):
         send_message(chat_id, build_approved_pending_voucher_message(latest))
     elif latest.get('status') == 'rejected':
         send_message(chat_id, build_rejected_message(latest))
-    elif not voucher:
+    elif not vouchers:
         send_message(chat_id, get_msg(chat_id, 'no_voucher'))
-    if not voucher:
-        return
-    if normalize_voucher_status(voucher) == 'redeemed':
+    unused = [entry for entry in vouchers if not entry.get('redeemed')]
+    if vouchers and not unused:
         if latest.get('status') != 'pending':
-            send_message(chat_id, get_msg(chat_id, 'myaccess_redeemed', str(voucher.get('redeemedAt') or '')[:10]))
+            send_message(chat_id, get_msg(chat_id, 'myaccess_redeemed', str(vouchers[0].get('redeemedAt') or '')[:10]))
         return
-    txt, kb = build_approved_message(voucher.get('packageLabel') or '', voucher.get('phrase'),
-                                     user_id=chat_id, phone_number=voucher.get('phone'))
-    send_message(chat_id, txt, parse_mode='Markdown', reply_markup=kb)
-    if not voucher.get('phoneVerified'):
+    if not unused:
+        return
+    joined = is_admin(chat_id) or is_channel_member(chat_id)
+    for voucher in unused:
+        if joined or not voucher.get('requestId'):
+            txt, kb = build_approved_message(voucher.get('packageLabel') or '', voucher.get('phrase'),
+                                             user_id=chat_id, phone_number=voucher.get('phone'))
+        else:
+            txt, kb = build_approved_channel_lock_message(voucher.get('packageLabel'), voucher['requestId'], user_id=chat_id)
+        send_message(chat_id, txt, parse_mode='Markdown', reply_markup=kb)
+    if not all(voucher.get('phoneVerified') for voucher in unused):
         send_message(chat_id, get_msg(chat_id, 'invalid_phone'), reply_markup=build_phone_share_keyboard(chat_id))
 
 
@@ -2613,7 +2713,8 @@ def handle_draft_step(user, text):
             message = get_msg(user_id, 'invalid_method')
             reply_markup = build_payment_method_keyboard()
             return draft, message, reply_markup
-        draft.update({'method': method['key'], 'step': 'name', 'updatedAt': utcnow()})
+        draft.update({'method': method['key'], 'priceCents': get_product_price(draft.get('package')),
+                      'step': 'name', 'updatedAt': utcnow()})
         _save_draft(user_id, draft)
         return (draft,) + build_pay_step(user_id, draft)
 
@@ -2667,12 +2768,7 @@ def submit_request(user_id, draft):
         logger.info('New request %s (user %s) persisted; notifying admin', request.get('requestId'), user_id)
         send_message(user_id, build_pending_message(request))
         set_purchase_status(request.get('purchaseReference'), 'submitted', user_id)
-        others = requests_with_transaction(request.get('transactionId'), request.get('requestId'))
-        warning = None
-        if others:
-            warning = '⚠️ WARNING: this transaction ID is also used in request %s. Check who really paid.' % (
-                ', '.join(req.get('requestId') for req in others))
-        notify_admin(request, warning)
+        notify_admin(request)
     elif status in ('approved', 'pending_assignment', 'delivered'):
         send_message(user_id, build_already_approved_message(request))
     return request
@@ -2777,7 +2873,7 @@ def send_pending_summary(support_user):
 
     pending = _collect(read_json(USERS_FILE, default_users()))
     keyboard = {'inline_keyboard': []}
-    for req in pending:
+    for req in pending[:50]:  # Telegram refuses a keyboard with too many buttons
         keyboard['inline_keyboard'].append([{
             'text': 'Assign: %s (%s)' % (req.get('requestId'), req.get('packageLabel')),
             'callback_data': 'assign:%s' % req.get('requestId'),
@@ -2793,10 +2889,27 @@ def send_pending_summary(support_user):
 
 
 def _price_cents(text):
-    cents = round(float(text) * 100)
+    try:
+        cents = round(float(text) * 100)
+    except OverflowError:
+        raise ValueError('price must be a real number')
     if cents <= 0:
         raise ValueError('price must be above zero')
     return cents
+
+
+def _package_key_problem(key):
+    """Why [key] cannot be used for a package, or None. Telegram refuses the whole menu when one button is too long."""
+    if not re.match(r'^[A-Za-z0-9_-]{1,50}$', key):
+        return 'The key may only have letters, digits, - and _, and at most 50 of them.'
+    return None
+
+
+def _package_key_note(key):
+    if _base_product_config(PRODUCT_ALIASES.get(key, key)):
+        return ''
+    return ('\n\n⚠️ The app does not know the key %s, so a buyer would pay and nothing would open. '
+            'Use a key the app knows, or delete it with /deletepackage %s' % (escape_md(key), escape_md(key)))
 
 
 def _verify_owner_phone(user_id, number):
@@ -2835,11 +2948,7 @@ def handle_message(update):
     if not chat_id:
         return False
 
-    def _record(_data):
-        _store_user_profile(_data, user)
-        return True
-
-    mutate_json(USERS_FILE, default_users(), _record)
+    remember_user(user)
 
     if text == '/export' and is_admin(chat_id):
         write_exports_and_send(chat_id)
@@ -2879,6 +2988,9 @@ def handle_message(update):
                 send_message(chat_id, 'Usage: `/addpackage <key> | <label> | <price_etb>` or simply send `/addpackage` for guided setup.', parse_mode='Markdown')
                 return True
             key, label, price_str = parts[0], parts[1], parts[2]
+            if _package_key_problem(key):
+                send_message(chat_id, _package_key_problem(key))
+                return True
             try:
                 price_cents = _price_cents(price_str)
             except ValueError:
@@ -2894,7 +3006,7 @@ def handle_message(update):
                 'phrasePool': key,
             })
             save_packages(pkgs)
-            send_message(chat_id, '✅ Package *%s* added/updated successfully.' % label, parse_mode='Markdown')
+            send_message(chat_id, '✅ Package *%s* added/updated successfully.%s' % (escape_md(label), _package_key_note(key)), parse_mode='Markdown')
             return True
 
         if text.startswith('/editprice '):
@@ -2987,7 +3099,7 @@ def handle_message(update):
             drafts = [
                 (uid, d.get('step'), d.get('package'), d.get('method'),
                  bool(d.get('link')), bool(d.get('txid')), d.get('name'))
-                for uid, d in (data.get('drafts') or {}).items()
+                for uid, d in list((data.get('drafts') or {}).items())[-20:]
             ]
             return len(requests), statuses, latest, drafts
 
@@ -3027,6 +3139,9 @@ def handle_message(update):
             return True
         elif admin_step == 'addpkg_key':
             key = text.strip().lower().replace(' ', '_')
+            if _package_key_problem(key):
+                send_message(chat_id, _package_key_problem(key))
+                return True
             admin_draft['addpkg_key'] = key
             admin_draft['admin_step'] = 'addpkg_price'
             _save_draft(chat_id, admin_draft)
@@ -3052,7 +3167,7 @@ def handle_message(update):
             })
             save_packages(pkgs)
             _save_draft(chat_id, {})
-            send_message(chat_id, '✅ Package successfully added!\n\n📌 *Name:* %s\n🏷 *Tag:* `%s`\n💰 *Price:* %s ETB' % (label, key, price_str), parse_mode='Markdown')
+            send_message(chat_id, '✅ Package successfully added!\n\n📌 *Name:* %s\n🏷 *Tag:* `%s`\n💰 *Price:* %s ETB%s' % (escape_md(label), key, price_str, _package_key_note(key)), parse_mode='Markdown')
             return True
 
     if message.get('contact') or chat.get('type', 'private') != 'private':
@@ -3174,11 +3289,7 @@ def handle_callback(update):
     if not data or not callback_id:
         return False
 
-    def _record(_data):
-        _store_user_profile(_data, user)
-        return True
-
-    mutate_json(USERS_FILE, default_users(), _record)
+    remember_user(user)
 
     if data.startswith('lang:'):
         lang_code = data.split(':', 1)[1]
@@ -3336,7 +3447,8 @@ def handle_callback(update):
         answer_callback_query(callback_id, method['label'])
         if draft.get('step') != 'method':
             return True
-        draft.update({'method': method['key'], 'step': 'name', 'updatedAt': utcnow()})
+        draft.update({'method': method['key'], 'priceCents': get_product_price(draft.get('package')),
+                      'step': 'name', 'updatedAt': utcnow()})
         _save_draft(user.get('id'), draft)
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
@@ -3365,8 +3477,11 @@ def handle_callback(update):
         result = assign_voucher(request_id, user)
         if result in ('ok', 'already'):
             txt, kb = build_approved_channel_lock_message(req.get('packageLabel'), request_id, user_id=req.get('userId'))
-            send_message(req.get('userId'), txt, parse_mode='Markdown', reply_markup=kb)
+            reached = send_message(req.get('userId'), txt, parse_mode='Markdown', reply_markup=kb)
             answer_callback_query(callback_id, 'Approved! Telegram channel lock sent to user.')
+            if not (reached or {}).get('ok'):
+                send_message(chat_id, '⚠️ I could not send a message to the buyer of request %s. They can get their code '
+                                      'with /myaccess. Their phone: %s' % (request_id, (req.get('phone') or {}).get('number')))
         else:
             answer_callback_query(callback_id, 'Could not assign a voucher (%s). Send /pending to retry.' % result, show_alert=True)
         return True
@@ -3384,21 +3499,13 @@ def handle_callback(update):
             answer_callback_query(callback_id, 'Unauthorized')
             return True
 
-        # Perform Telegram channel membership check
-        channel_name = os.environ.get('TELEGRAM_CHANNEL', '@temhiroapp_official')
-        res = get_chat_member(channel_name, current_user_id)
-        is_member = False
-        if res and res.get('ok'):
-            status = ((res.get('result') or {}).get('status') or '').lower()
-            is_member = (status in ('creator', 'administrator', 'member')
-                         or (status == 'restricted' and bool((res.get('result') or {}).get('is_member'))))
-        elif not is_admin(user.get('id')):
-            # Telegram only answers this when the bot is an admin of the channel.
-            logger.error('Cannot check membership of %s: %s', channel_name, (res or {}).get('description'))
+        is_member = is_channel_member(current_user_id)
+        if is_member is None and not is_admin(user.get('id')):
             answer_callback_query(callback_id, get_msg(user.get('id'), 'try_later'), show_alert=True)
             if ADMIN_CHAT_ID:
                 send_message(ADMIN_CHAT_ID, '⚠️ A buyer could not claim their voucher because I cannot check who is in %s. '
-                                            'Make sure this bot is an administrator of the channel.' % channel_name)
+                                            'Make sure this bot is an administrator of the channel.'
+                             % os.environ.get('TELEGRAM_CHANNEL', '@temhiroapp_official'))
             return True
 
         if is_member or is_admin(user.get('id')):
@@ -3438,8 +3545,7 @@ def handle_callback(update):
         if result == 'ok':
             req = get_request_by_id(request_id)
             if req:
-                user_phone = (req.get('phone') or {}).get('number') or ''
-                txt, kb = build_approved_message(req.get('packageLabel'), req.get('voucher', {}).get('phrase'), user_id=req.get('userId'), phone_number=user_phone)
+                txt, kb = build_approved_channel_lock_message(req.get('packageLabel'), request_id, user_id=req.get('userId'))
                 send_message(req.get('userId'), txt, parse_mode='Markdown', reply_markup=kb)
             answer_callback_query(callback_id, 'Voucher assigned and sent')
             send_pending_summary(user)
