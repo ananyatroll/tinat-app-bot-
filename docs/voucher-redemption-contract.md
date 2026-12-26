@@ -277,12 +277,8 @@ The app stores the `accessToken` in Android secure storage (Keystore) and uses i
 - Admin revocation (Telegram): `/revokeaccess <token>` invalidates one token; `/revokeentitlement <entitlementId>` revokes an entitlement (all its tokens stop opening the package).
 - Privacy: activation attempts are logged with masked phone (`****0000`) and code length only; responses never leak other users' phones, Telegram IDs, payments, or unused codes.
 
-### Register an order: `POST /api/v1/android/purchase-request`
+### Current price: `GET /api/v1/android/price?productId=uat_all`
 
-```json
-{ "reference": "TH-7F92K", "productId": "uat_all", "language": "am" }
-```
+Success (`200`): `{ "success": true, "amount": 400 }`, in ETB. Errors: `INVALID_PRODUCT_ID` (400), `RATE_LIMITED` (429).
 
-Success (`200`): `{ "success": true, "reference": "TH-7F92K", "status": "pending" }`
-
-The app then opens `https://t.me/<bot>?start=TH-7F92K`. The price always comes from the server. Errors: `BAD_REQUEST` and `INVALID_PRODUCT_ID` (400), `REFERENCE_TAKEN` (409), `RATE_LIMITED` (429).
+The app opens the bot with `https://t.me/<bot>?start=<productId>-<language>`, for example `uat_all-am`. `university_` is written `u_`, because Telegram allows 64 characters. The bot always asks for the price of this server.

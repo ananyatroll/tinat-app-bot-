@@ -5,14 +5,14 @@ This bot collects a user's selected package, verified phone number, name, and pa
 ## What it does
 
 - Shows an intro and package chooser from `/start`
-- Only members of the channel can use it. Others see a join button first; an order from the app is kept until they have joined
+- Only members of the channel can use it. Others see a join button first; the package chosen in the app is kept until they have joined
 - Never requires a Telegram username — the Telegram numeric user ID is the primary identity
 - Collects the phone number via Telegram's official contact-sharing button (a typed number or someone else's contact is refused)
 - Asks only for the name of the person who paid and the payment SMS (or the receipt link). The app shows where to pay, the bot does not. The transaction ID is read from the SMS or link when it is there and is never asked for
 - Shows the admin the sender, amount and receipt link read from the SMS (the whole SMS when one of them is missing) and asks whether the payment arrived, with "Yes, I got it" / "No, I did not" buttons
 - Approving a payment immediately creates a voucher and sends it to the buyer
 - Warns the admin when a payment was already used or the SMS holds a strange link, and refuses to approve the same payment twice
-- Orders started in the Android app open here through `t.me/<bot>?start=TH-XXXXX`
+- The Android app opens the bot with the chosen package and language in the link: `t.me/<bot>?start=<productId>-<language>` (`university_` is written `u_`, because Telegram allows 64 characters). Nothing is stored for it
 - Rejected payments are marked rejected and never issue a voucher
 - `/myaccess` shows every unused code, but only to members of the channel
 - The buyer's phone number and code arrive hidden. One tap on a button shows the value, a second tap on the same button copies it

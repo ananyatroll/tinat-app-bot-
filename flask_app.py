@@ -977,11 +977,7 @@ CANONICAL_PRODUCTS = {
     },
 }
 
-PURCHASES_FILE = _abs_path(os.environ.get('PURCHASES_FILE'), os.path.join(DATA_DIR, 'purchases.json'))
 PACKAGES_FILE = _abs_path(os.environ.get('PACKAGES_FILE'), os.path.join(DATA_DIR, 'packages.json'))
-
-def default_purchases_store():
-    return {'purchases': {}}
 
 # Product ids the Android app uses for packages that have another key here.
 PRODUCT_ALIASES = {
@@ -1119,92 +1115,6 @@ def app_package_id(product_id):
     if key.startswith('university'):
         return 'department'
     return key
-
-# ---------------------------------------------------------------------------
-# Purchase References Storage & Management
-# ---------------------------------------------------------------------------
-
-def generate_purchase_reference():
-    chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
-    code = ''.join(secrets.choice(chars) for _ in range(5))
-    return 'TH-%s' % code
-
-def create_purchase_request(product_id, user_id=None, user_phone=None, reference=None, language=None):
-    """Store a purchase and return its reference.
-
-    The app may supply the reference it already shows the buyer. Reusing one
-    for a different product returns None."""
-    cfg = get_product_config(product_id)
-    if not cfg:
-        raise ValueError('Invalid product_id: %s' % product_id)
-    
-    now = utcnow()
-    purchase = {
-        'productId': cfg['id'],
-        'productLabel': cfg['label'],
-        'category': cfg['category'],
-        'priceCents': cfg['priceCents'],
-        'currency': cfg['currency'],
-        'entitlements': cfg['entitlements'],
-        'phrasePool': cfg['phrasePool'],
-        'userId': str(user_id) if user_id else None,
-        'userPhone': normalize_phone(user_phone) if user_phone else None,
-        'language': language if language in LANGUAGES else None,
-        'status': 'pending',
-        'createdAt': now,
-        'updatedAt': now,
-    }
-
-    def _mutate(data):
-        purchases = data.setdefault('purchases', {})
-        ref = reference or generate_purchase_reference()
-        while not reference and ref in purchases:
-            ref = generate_purchase_reference()
-        existing = purchases.get(ref)
-        if existing:
-            return ref if existing.get('productId') == cfg['id'] else None
-        purchase['purchaseReference'] = ref
-        purchases[ref] = purchase
-        return ref
-
-    return mutate_json(PURCHASES_FILE, default_purchases_store(), _mutate)
-
-
-def set_purchase_status(ref, status, user_id=None):
-    if not ref:
-        return
-
-    def _mutate(data):
-        purchase = (data.get('purchases') or {}).get(ref)
-        if purchase:
-            purchase['status'] = status
-            purchase['updatedAt'] = utcnow()
-            if user_id:
-                purchase['telegramUserId'] = str(user_id)
-
-    mutate_json(PURCHASES_FILE, default_purchases_store(), _mutate)
-
-
-def public_purchase(purchase):
-    """Purchase details without anything that identifies the buyer."""
-    hidden = ('userId', 'userPhone', 'telegramUserId')
-    return {k: v for k, v in (purchase or {}).items() if k not in hidden}
-
-
-def get_purchase_by_reference(ref):
-    if not ref:
-        return None
-    ref = str(ref).strip().upper()
-    if not ref.startswith('TH-'):
-        ref = 'TH-' + ref.lstrip('-')
-    store = read_json(PURCHASES_FILE, default_purchases_store())
-    return (store.get('purchases') or {}).get(ref)
-
-def is_valid_purchase_reference_format(ref):
-    if not ref:
-        return False
-    ref = str(ref).strip().upper()
-    return bool(re.match(r'^(TH-)?[A-Z0-9]{4,8}$', ref))
 
 # ---------------------------------------------------------------------------
 # Packages & Dynamic Management
@@ -1346,11 +1256,9 @@ MESSAGES = {
         'full_year': 'Full year',
         'year': 'Year %s',
         'not_on_sale': '%s is not ready yet, so it is not on sale. Please do not pay for it. You can choose another package:',
-        'invalid_ref': 'I could not find purchase reference %s. Please choose your package from the menu instead:',
-        'already_redeemed_ref': 'This purchase reference has already been used. Send /myaccess to see your code, or /start to buy another package.',
-        'ref_summary': 'Your order from the app:\n\nPackage: %s\nPrice: %s\n\nIs this correct?',
-        'btn_confirm_ref': '✅ Yes, continue',
-        'btn_cancel_ref': '❌ Cancel',
+        'order_summary': 'Your order from the app:\n\nPackage: %s\nPrice: %s\n\nIs this correct?',
+        'btn_confirm_order': '✅ Yes, continue',
+        'btn_cancel_order': '❌ Cancel',
         'not_your_phone': 'That is not the phone number of this Telegram account. Please tap the "Share Phone Number" button to share your own number.',
         'duplicate_payment': 'This payment was already used for another purchase. Please check it and send the correct SMS or receipt link. If you think this is a mistake, contact support.',
         'phone_saved': 'Thank you, your phone number is confirmed. Use this number with your code in the app. Send /myaccess to see your code.',
@@ -1407,11 +1315,9 @@ MESSAGES = {
         'phone_saved': 'እናመሰግናለን፣ ስልክ ቁጥርዎ ተረጋግጧል። በመተግበሪያው ውስጥ ይህን ቁጥር ከኮድዎ ጋር ይጠቀሙ። ኮድዎን ለማየት /myaccess ይላኩ።',
         'channel_first': 'እባክዎ መጀመሪያ @temhiroapp_official ይቀላቀሉ፣ ከዚያ ቁልፉን እንደገና ይጫኑ።',
         'try_later': 'የቻናል አባልነትዎን አሁን ማረጋገጥ አልቻልንም። እባክዎ ከጥቂት ደቂቃዎች በኋላ እንደገና ይሞክሩ።',
-        'invalid_ref': 'የግዢ መለያ %s አልተገኘም። እባክዎ ፓኬጅዎን ከዝርዝሩ ይምረጡ:',
-        'already_redeemed_ref': 'ይህ የግዢ መለያ ቀደም ሲል ጥቅም ላይ ውሏል። ኮድዎን ለማየት /myaccess፣ ሌላ ፓኬጅ ለመግዛት /start ይላኩ።',
-        'ref_summary': 'ከመተግበሪያው ያዘዙት:\n\nፓኬጅ: %s\nዋጋ: %s\n\nትክክል ነው?',
-        'btn_confirm_ref': '✅ አዎ፣ ቀጥል',
-        'btn_cancel_ref': '❌ ሰርዝ',
+        'order_summary': 'ከመተግበሪያው ያዘዙት:\n\nፓኬጅ: %s\nዋጋ: %s\n\nትክክል ነው?',
+        'btn_confirm_order': '✅ አዎ፣ ቀጥል',
+        'btn_cancel_order': '❌ ሰርዝ',
         'not_your_phone': 'ይህ የዚህ ቴሌግራም መለያ ስልክ ቁጥር አይደለም። እባክዎ የራስዎን ቁጥር ለማጋራት "ስልክ ቁጥር ያጋሩ" የሚለውን ቁልፍ ይጫኑ።',
         'duplicate_payment': 'ይህ ክፍያ ለሌላ ግዢ ጥቅም ላይ ውሏል። እባክዎ አረጋግጠው ትክክለኛውን SMS ወይም የደረሰኝ ሊንክ ይላኩ። ስህተት ነው ብለው ካመኑ ድጋፍ ሰጪውን ያነጋግሩ።',
         'lang_select': 'እባክዎ የሚመርጡትን ቋንቋ ይምረጡ:',
@@ -1462,16 +1368,14 @@ MESSAGES = {
         'full_year': 'Waggaa guutuu',
         'year': 'Waggaa %s',
         'not_on_sale': '%s ammatti hin qophoofne, kanaaf hin gurguramu. Maaloo kanaaf hin kafalinaa. Paakeejii biraa filachuu dandeessu:',
-        'already_redeemed_ref': 'Lakkoofsi bittaa kun duraan itti fayyadamameera. Koodii keessan ilaaluuf /myaccess, paakeejii biraa bituuf /start ergaa.',
-        'ref_summary': 'Ajaja keessan kan appii irraa:\n\nPaakeejii: %s\nGatii: %s\n\nKun sirriidhaa?',
+        'order_summary': 'Ajaja keessan kan appii irraa:\n\nPaakeejii: %s\nGatii: %s\n\nKun sirriidhaa?',
         'not_your_phone': 'Kun lakkoofsa bilbilaa herrega Telegram kanaa miti. Maaloo lakkoofsa keessan qooduuf mallattoo "Lakkoofsa Bilbilaa Qoodaa" jedhu tuqaa.',
         'duplicate_payment': 'Kaffaltiin kun bittaa biraaf itti fayyadamameera. Maaloo mirkaneessaatii SMS ykn linkii risiitii sirrii ergaa. Dogoggora yoo ta\'e deeggarsa qunnamaa.',
         'phone_saved': "Galatoomaa, lakkoofsi bilbila keessanii mirkanaa'eera. Appii keessatti lakkoofsa kana koodii keessan wajjin fayyadamaa. Koodii keessan ilaaluuf /myaccess ergaa.",
         'channel_first': "Maaloo dura @temhiroapp_official seenaa, sana booda mallattoo sana irra deebi'aa tuqaa.",
         'try_later': "Amma miseensummaa chaanaalii keessan mirkaneessuu hin dandeenye. Maaloo daqiiqaa muraasa booda irra deebi'aa yaalaa.",
-        'invalid_ref': 'Lakkoofsi bittaa %s hin argamne. Maaloo paakeejii keessan tarree keessaa filadhaa:',
-        'btn_confirm_ref': '✅ Eeyyee, itti fufi',
-        'btn_cancel_ref': '❌ Haqi',
+        'btn_confirm_order': '✅ Eeyyee, itti fufi',
+        'btn_cancel_order': '❌ Haqi',
         'lang_select': 'Maaloo afaan filattan filadhaa:',
         'start': 'Baga gara Application Barnoota Temhiro nagaan dhuftan! Maaloo itti fufuuf paakeejii filadhaa:',
         'package_chosen': 'Paakeejii: %s\nGatiisaa: %s\nMallaattoo gadii fayyadamuun lakkoofsa bilbila keessani qoodaa:',
@@ -1520,16 +1424,14 @@ MESSAGES = {
         'full_year': 'Sannad buuxa',
         'year': 'Sannadka %s',
         'not_on_sale': '%s weli diyaar ma aha, sidaas darteed lama iibiyo. Fadlan ha bixin lacagteeda. Waxaad dooran kartaa xirmo kale:',
-        'invalid_ref': 'Lama helin tixraaca iibsiga %s. Fadlan xirmadaada ka dooro liiska:',
-        'already_redeemed_ref': 'Tixraacan iibsiga hore ayaa loo isticmaalay. Soo dir /myaccess si aad u aragto koodkaaga, ama /start si aad u iibsato xirmo kale.',
-        'ref_summary': 'Dalabkaaga app-ka:\n\nXirmo: %s\nQiimaha: %s\n\nMa sax baa?',
+        'order_summary': 'Dalabkaaga app-ka:\n\nXirmo: %s\nQiimaha: %s\n\nMa sax baa?',
         'not_your_phone': 'Kani ma aha nambarka telefonka ee akoonkan Telegram. Fadlan taabo batoonka "La Wadaag Nambarka Telefonka" si aad u wadaagto nambarkaaga.',
         'duplicate_payment': 'Lacag bixintan hore ayaa loogu isticmaalay iibsi kale. Fadlan hubi oo soo dir SMS-ka ama link-ga rasiidka ee saxda ah. Haddii ay qalad tahay, la xiriir taageerada.',
         'phone_saved': 'Mahadsanid, nambarkaaga telefonka waa la xaqiijiyay. App-ka gudihiisa ku isticmaal nambarkan iyo koodkaaga. Soo dir /myaccess si aad u aragto koodkaaga.',
         'channel_first': 'Fadlan marka hore ku biir @temhiroapp_official, dabadeed mar kale taabo batoonka.',
         'try_later': 'Hadda ma xaqiijin karno xubinnimadaada kanaalka. Fadlan isku day mar kale dhowr daqiiqo kadib.',
-        'btn_confirm_ref': '✅ Haa, sii wad',
-        'btn_cancel_ref': '❌ Jooji',
+        'btn_confirm_order': '✅ Haa, sii wad',
+        'btn_cancel_order': '❌ Jooji',
         'lang_select': 'Fadlan dooro luqadda aad doorbideyso:',
         'start': 'Ku soo dhowaw App-ka Waxbarashada ee Temhiro! Fadlan dooro xirmo (package) si aad u jarayso:',
         'package_chosen': 'Xirmo: %s\nQiimaha: %s\nFadlan la wadaag nambarkaaga telefonka adigoo kullanaya batoonka hoose:',
@@ -1578,16 +1480,14 @@ MESSAGES = {
         'full_year': 'ምሉእ ዓመት',
         'year': '%s ዓመት',
         'not_on_sale': '%s ገና ስለዘይተዳለወ ንመሸጣ ኣይቀረበን። በጃኹም ንዕኡ ኣይትኽፈሉ። ካልእ ፓኬጅ ክትመርጹ ትኽእሉ ኢኹም:',
-        'invalid_ref': 'መለለዪ ዕድጊ %s ኣይተረኽበን። በጃኹም ፓኬጅኩም ካብቲ ዝርዝር ምረጹ:',
-        'already_redeemed_ref': 'እዚ መለለዪ ዕድጊ ኣቐዲሙ ተጠቒምሉ እዩ። ኮድኩም ንምርኣይ /myaccess፣ ካልእ ፓኬጅ ንምዕዳግ /start ልኣኹ።',
-        'ref_summary': 'ካብ መተግበሪ ዝኣዘዝክምዎ:\n\nፓኬጅ: %s\nዋጋ: %s\n\nትኽክል ድዩ?',
+        'order_summary': 'ካብ መተግበሪ ዝኣዘዝክምዎ:\n\nፓኬጅ: %s\nዋጋ: %s\n\nትኽክል ድዩ?',
         'not_your_phone': 'እዚ ናይዚ ቴሌግራም ኣካውንት ቁጽሪ ስልኪ ኣይኮነን። በጃኹም ናይ ገዛእ ርእስኹም ቁጽሪ ንምክፋል "ቁጽሪ ስልኺ ኣካፍል" ዝብል መላገቢ ጠውቑ።',
         'duplicate_payment': 'እዚ ክፍሊት ንካልእ ዕድጊ ተጠቒምሉ እዩ። በጃኹም ኣረጋጊጽኩም ትኽክለኛ SMS ወይ ሊንክ ደረሰኝ ስደዱ። ጌጋ እንተኾይኑ ንደጋፊ ኣገልግሎት ኣዘራርቡ።',
         'phone_saved': 'የቐንየልና፣ ቁጽሪ ስልክኹም ተረጋጊጹ ኣሎ። ኣብቲ መተግበሪ እዚ ቁጽሪ ምስ ኮድኩም ተጠቐሙ። ኮድኩም ንምርኣይ /myaccess ልኣኹ።',
         'channel_first': 'በጃኹም መጀመርታ ናብ @temhiroapp_official ተጸንበሩ፣ ድሕሪኡ ነቲ መላገቢ እንደገና ጠውቑ።',
         'try_later': 'ሕጂ ኣባልነትኩም ኣብቲ ቻነል ከነረጋግጽ ኣይከኣልናን። በጃኹም ድሕሪ ቁሩብ ደቓይቕ እንደገና ፈትኑ።',
-        'btn_confirm_ref': '✅ እወ፣ ቀጽል',
-        'btn_cancel_ref': '❌ ሰርዝ',
+        'btn_confirm_order': '✅ እወ፣ ቀጽል',
+        'btn_cancel_order': '❌ ሰርዝ',
         'lang_select': 'በጃኹም ዝመርጽዎ ቋንቋ ይረዩ:',
         'start': 'እንካዕ ናብ ናይ ተምህሮ መጽናዕቲ መተግበሪ ብደሓን መጻእኹም! ንምቕጻል በጃኹም ፓኬጅ ይረዩ:',
         'package_chosen': 'ፓኬጅ: %s\nዋጋ: %s\nበጃኹም ኣብ ታሕቲ ዘሎ መላገቢ ብምጥቃም ቁጽሪ ስልኽኩም ኣካፍሉ:',
@@ -1731,7 +1631,6 @@ def build_request_message(request, warnings=()):
     phone_text = phone.get('number') or 'n/a'
     phone_verified = ' (verified)' if phone.get('verified') else ' (unverified)'
     full_name = ('%s %s' % (user.get('firstName') or '', user.get('lastName') or '')).strip()
-    ref_line = ('Purchase Ref: `%s`\n' % request.get('purchaseReference')) if request.get('purchaseReference') else ''
     link, sms = request.get('transactionLink'), request.get('paymentSms')
     details = read_sms_details(sms)
     # Bold labels, plain values: Telegram allows no escaped sign inside bold text
@@ -1747,7 +1646,7 @@ def build_request_message(request, warnings=()):
     return '\n'.join([
         '📌 *Did you get this payment?*',
         '',
-        '%s*Package:* %s, %s' % (ref_line, escape_md(request.get('packageLabel')), format_money(request.get('priceCents'), request.get('currency'))),
+        '*Package:* %s, %s' % (escape_md(request.get('packageLabel')), format_money(request.get('priceCents'), request.get('currency'))),
         '*Name they typed:* %s' % (escape_md(request.get('name') or full_name)),
         '*Paid with:* %s' % escape_md(request.get('paymentMethodLabel') or 'not known, see the message'),
         *(['Transaction ID: `%s`' % request['transactionId']] if request.get('transactionId') else []),
@@ -1785,11 +1684,9 @@ def build_approved_channel_lock_message(package_label, request_id, user_id=None)
     ]}
 
 def build_join_first_message(user_id):
-    """The order made in the app travels in the button, so it opens after joining."""
-    reference = (_get_draft(user_id) or {}).get('waitingReference') or ''
     return get_msg(user_id, 'join_first'), {'inline_keyboard': [
         [{'text': get_msg(user_id, 'btn_join'), 'url': 'https://t.me/temhiroapp_official'}],
-        [{'text': get_msg(user_id, 'btn_joined'), 'callback_data': 'joined:%s' % reference[:20]}],
+        [{'text': get_msg(user_id, 'btn_joined'), 'callback_data': 'joined'}],
         [{'text': get_msg(user_id, 'btn_language'), 'callback_data': 'change_lang'}],
     ]}
 
@@ -2339,7 +2236,6 @@ def activate_voucher(phone, phrase):
         return True
 
     mutate_json(ENTITLEMENTS_FILE, default_entitlements(), _record)
-    set_purchase_status((request or {}).get('purchaseReference'), 'redeemed')
     return result
 
 
@@ -2582,7 +2478,6 @@ def _new_draft(user_id):
         'userId': str(user_id),
         'step': 'package',
         'package': None,
-        'purchaseReference': None,
         'phone': None,
         'method': None,
         'name': None,
@@ -2629,7 +2524,6 @@ def _submit(data, user_id, draft):
     phone = draft.get('phone') or {}
     request = _new_request(user_id, profile, package, phone)
     request.update({
-        'purchaseReference': draft.get('purchaseReference'),
         # What the buyer was told to pay, even if the price changed while they were paying
         'priceCents': draft.get('priceCents') or package['priceCents'],
         'paymentMethod': draft.get('method'),
@@ -2667,38 +2561,37 @@ def requests_with_same_payment(request, exclude_request_id=None):
             and marks & _payment_marks(req)]
 
 
-def _start_from_purchase(user_id, purchase):
-    """Begin a draft for a purchase made in the app and ask the buyer to confirm it."""
-    if purchase.get('status') in ('approved', 'redeemed', 'delivered'):
-        return _get_draft(user_id) or _new_draft(user_id), get_msg(user_id, 'already_redeemed_ref'), None
+def read_app_order(payload):
+    """(package, language) from the link of the app, t.me/<bot>?start=<product id>-<language>; None when it is not one.
 
-    if purchase.get('status') == 'submitted':
-        # Already paid and waiting for the admin: asking for the money again would be wrong.
-        requests = read_json(USERS_FILE, default_users()).get('requests') or {}
-        waiting = next((req for req in requests.values() if req.get('status') == 'pending'
-                        and req.get('purchaseReference') == purchase.get('purchaseReference')
-                        and str(req.get('userId')) == str(user_id)), None)
-        message = build_status_pending_message(waiting) if waiting else get_msg(user_id, 'already_redeemed_ref')
-        return _get_draft(user_id) or _new_draft(user_id), message, None
+    Telegram allows 64 characters, so the app writes university_ as u_."""
+    product_id, _, language = str(payload or '').strip().rpartition('-')
+    product_id = re.sub(r'^u_', 'university_', product_id)
+    package = get_package_by_key(product_id) if language in LANGUAGES else None
+    return (package, language) if package else None
 
-    package = get_package_by_key(purchase.get('productId'))
-    if not package:
-        return (_new_draft(user_id), get_msg(user_id, 'invalid_ref', purchase['purchaseReference']),
-                build_package_keyboard())
+
+def _start_from_app(user_id, package):
+    """Ask the buyer to confirm what they chose in the app. Returns (message, keyboard), or None when they have an answer already."""
     if not is_on_sale(package['key']):
-        return (_new_draft(user_id), get_msg(user_id, 'not_on_sale', package['label']),
-                build_package_keyboard())
+        _save_draft(user_id, _new_draft(user_id))
+        return get_msg(user_id, 'not_on_sale', package['label']), build_package_keyboard()
 
-    ref = purchase['purchaseReference']
-    draft = _new_draft(user_id)
-    draft.update({'package': package['key'], 'purchaseReference': ref, 'step': 'ref_confirm'})
-    _save_draft(user_id, draft)
-    message = get_msg(user_id, 'ref_summary', package['label'],
-                      format_money(package['priceCents'], package['currency']))
-    return draft, message, {'inline_keyboard': [[
-        {'text': get_msg(user_id, 'btn_confirm_ref'), 'callback_data': 'confirm_ref:%s' % ref},
-        {'text': get_msg(user_id, 'btn_cancel_ref'), 'callback_data': 'cancel_ref'},
-    ]]}
+    # Opening the bot again after paying must not ask for the money again.
+    requests = read_json(USERS_FILE, default_users()).get('requests') or {}
+    waiting = next((req for req in requests.values() if req.get('status') == 'pending'
+                    and req.get('packageKey') == package['key'] and str(req.get('userId')) == str(user_id)), None)
+    if waiting:
+        return build_status_pending_message(waiting), None
+    if any(voucher.get('packageKey') == package['key'] and not voucher.get('redeemed') for voucher in get_vouchers_for_user(user_id)):
+        return None
+
+    _save_draft(user_id, dict(_new_draft(user_id), package=package['key'], step='confirm'))
+    return (get_msg(user_id, 'order_summary', package['label'], format_money(package['priceCents'], package['currency'])),
+            {'inline_keyboard': [[
+                {'text': get_msg(user_id, 'btn_confirm_order'), 'callback_data': 'confirm_order'},
+                {'text': get_msg(user_id, 'btn_cancel_order'), 'callback_data': 'cancel_order'},
+            ]]})
 
 
 def _accept_payment_proof(user_id, draft, text):
@@ -2767,21 +2660,7 @@ def handle_draft_step(user, text):
     message = None
     clean_text = str(text or '').strip()
 
-    if step in ('package', 'ref_confirm') or clean_text.upper().startswith('TH-'):
-        purchase = get_purchase_by_reference(clean_text) if is_valid_purchase_reference_format(clean_text) else None
-        if purchase:
-            return _start_from_purchase(user_id, purchase)
-        if clean_text.upper().startswith('TH-'):
-            return draft, get_msg(user_id, 'invalid_ref', clean_text[:20]), build_package_keyboard()
-
-    if step == 'ref_confirm' and clean_text.startswith('confirm_ref:'):
-        draft.update({'step': 'phone', 'updatedAt': utcnow()})
-        _save_draft(user_id, draft)
-        package = get_package_by_key(draft.get('package'))
-        message = get_msg(user_id, 'package_chosen', package['label'], format_money(package['priceCents'], package['currency']))
-        return draft, message, build_phone_share_keyboard(user_id)
-
-    if step in ('package', 'ref_confirm'):
+    if step in ('package', 'confirm'):
         return draft, get_start_message(user_id), build_package_keyboard()
 
     if step == 'phone':
@@ -2819,7 +2698,6 @@ def submit_request(user_id, draft):
     if status == 'pending':
         logger.info('New request %s (user %s) persisted; notifying admin', request.get('requestId'), user_id)
         send_message(user_id, build_pending_message(request))
-        set_purchase_status(request.get('purchaseReference'), 'submitted', user_id)
         notify_admin(request)
     elif status in ('approved', 'pending_assignment', 'delivered'):
         send_message(user_id, build_already_approved_message(request))
@@ -2848,10 +2726,7 @@ def finalize_request(request_id, decision, admin_user):
         req['updatedAt'] = utcnow()
         return 'ok', req
 
-    outcome, req = mutate_json(USERS_FILE, default_users(), _do)
-    if outcome == 'ok':
-        set_purchase_status(req.get('purchaseReference'), decision)
-    return outcome, req
+    return mutate_json(USERS_FILE, default_users(), _do)
 
 
 def assign_voucher(request_id, support_user):
@@ -3119,16 +2994,16 @@ def handle_message(update):
 
     command, _, argument = text.strip().partition(' ')
     if chat.get('type', 'private') == 'private' and command.split('@')[0] != '/language' and not may_use_bot(chat_id):
-        reference = argument.strip() if argument.strip().upper().startswith('TH-') else ''
-        if reference:
-            _use_language_of_order(chat_id, get_purchase_by_reference(reference))
-            _save_draft(chat_id, dict(_new_draft(chat_id), waitingReference=reference))
+        order = read_app_order(argument)
+        if order:
+            _use_language_of_app(chat_id, order[1])
+            _save_draft(chat_id, dict(_new_draft(chat_id), waitingOrder=argument.strip()))
         ask_to_join(chat_id)
         return True
 
     if command.split('@')[0] in ('/start', '/buy'):
-        if argument.strip().upper().startswith('TH-'):
-            return start_with_reference(user, chat_id, argument.strip())
+        if read_app_order(argument):
+            return start_app_order(chat_id, argument)
         _save_draft(chat_id, _new_draft(chat_id))
         if _has_language(chat_id):
             send_message(chat_id, get_start_message(chat_id), reply_markup=build_package_keyboard(chat_id))
@@ -3263,9 +3138,9 @@ def _has_language(user_id):
     return bool(((read_json(USERS_FILE, default_users()).get('users') or {}).get(str(user_id)) or {}).get('language'))
 
 
-def _use_language_of_order(user_id, purchase):
-    if purchase and purchase.get('language') and not _has_language(user_id):
-        set_user_lang(user_id, purchase['language'])
+def _use_language_of_app(user_id, language):
+    if not _has_language(user_id):
+        set_user_lang(user_id, language)
 
 
 def ask_to_join(chat_id):
@@ -3287,17 +3162,15 @@ def continue_order(user_id, chat_id):
         resume_draft(user_id, chat_id)
 
 
-def start_with_reference(user, chat_id, reference):
-    """Open an order made in the app: its Buy button links to /start TH-XXXXX."""
-    user_id = user.get('id') or chat_id
-    purchase = get_purchase_by_reference(reference)
-    if purchase:
-        _use_language_of_order(user_id, purchase)
-        _, message, keyboard = _start_from_purchase(user_id, purchase)
+def start_app_order(chat_id, payload):
+    """Open what the buyer chose in the app."""
+    package, language = read_app_order(payload)
+    _use_language_of_app(chat_id, language)
+    answer = _start_from_app(chat_id, package)
+    if answer is None:
+        send_access_status(chat_id)
     else:
-        _save_draft(user_id, _new_draft(user_id))
-        message, keyboard = get_msg(user_id, 'invalid_ref', reference[:20]), build_package_keyboard()
-    send_message(chat_id, message, reply_markup=keyboard)
+        send_message(chat_id, answer[0], reply_markup=answer[1])
     return True
 
 
@@ -3347,6 +3220,8 @@ def resume_draft(user_id, chat_id):
         package = get_package_by_key(draft.get('package')) or {}
         message = get_msg(user_id, 'package_chosen', package.get('label'), format_money(get_product_price(draft.get('package'))))
         keyboard = build_phone_share_keyboard(user_id)
+    elif step == 'confirm':
+        return start_app_order(chat_id, '%s-%s' % (draft.get('package'), get_user_lang(user_id)))
     elif step == 'name':
         message = build_name_step(user_id, draft)
     elif step == 'proof':
@@ -3391,7 +3266,7 @@ def handle_callback(update):
         send_message(chat_id, get_msg(chat_id, 'lang_select'), reply_markup=build_language_keyboard())
         return True
 
-    if data.startswith('joined:'):
+    if data == 'joined':
         MEMBER_SEEN.pop(str(user.get('id')), None)
         if not may_use_bot(user.get('id')):
             answer_callback_query(callback_id, get_msg(user.get('id'), 'channel_first'), show_alert=True)
@@ -3399,9 +3274,9 @@ def handle_callback(update):
         answer_callback_query(callback_id)
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
-        reference = data.split(':', 1)[1]
-        if reference:
-            return start_with_reference(user, chat_id, reference)
+        waiting = (_get_draft(user.get('id')) or {}).get('waitingOrder')
+        if read_app_order(waiting):
+            return start_app_order(chat_id, waiting)
         continue_order(user.get('id'), chat_id)
         return True
 
@@ -3423,17 +3298,17 @@ def handle_callback(update):
         send_message(chat_id, get_msg(chat_id, 'copy_code', code_str), parse_mode='Markdown')
         return True
 
-    if data.startswith('confirm_ref:'):
-        ref = data.split(':', 1)[1]
+    if data == 'confirm_order':
         answer_callback_query(callback_id)
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
-        draft, text, keyboard = handle_draft_step(user, 'confirm_ref:' + ref)
-        if text:
-            send_message(chat_id, text, reply_markup=keyboard)
+        draft = _get_draft(user.get('id')) or {}
+        if draft.get('step') == 'confirm':
+            _save_draft(user.get('id'), dict(draft, step='phone', updatedAt=utcnow()))
+        continue_order(user.get('id'), chat_id)
         return True
 
-    if data == 'cancel_ref':
+    if data == 'cancel_order':
         answer_callback_query(callback_id)
         if message_id:
             edit_message_reply_markup(chat_id, message_id)
@@ -3744,85 +3619,18 @@ def _redeem_error(message):
     return mapping.get(message, 'BAD_REQUEST')
 
 
-@app.route('/api/v1/purchases/create', methods=['POST'])
-def create_purchase_api():
-    """Endpoint for Android app to initiate a purchase and get a Purchase Reference (e.g. TH-7F92K).
-    
-    Body: { "productId": "freshman_natural_science_y1_full_year", "userId": "...", "phone": "..." }
-    Success: { "success": true, "purchaseReference": "TH-7F92K", "purchase": {...} }
+@app.route('/api/v1/android/price', methods=['GET'])
+def android_price_api():
+    """What the bot will ask for a product now, so /editprice also changes the price in the app.
+
+    Success: {success, amount}, amount in ETB
     """
-    if request.mimetype not in ('application/json', 'text/json'):
-        return jsonify({'success': False, 'error': 'BAD_REQUEST'}), 400
-
-    body = request.get_json(silent=True) or {}
-    product_id = str(body.get('productId') or '').strip()
-    user_id = str(body.get('userId') or '').strip()
-    phone = str(body.get('phone') or '').strip()
-
-    if not product_id:
-        return jsonify({'success': False, 'error': 'MISSING_PRODUCT_ID'}), 400
-
-    if not rate_limit_redeem('purchase-ip:' + _client_ip(), ANDROID_IP_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
+    if not rate_limit_redeem('price-ip:' + _client_ip(), ANDROID_IP_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
         return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
-
-    cfg = get_product_config(product_id)
-    if not cfg:
+    price = get_product_price(request.args.get('productId'))
+    if price is None:
         return jsonify({'success': False, 'error': 'INVALID_PRODUCT_ID'}), 400
-
-    try:
-        ref = create_purchase_request(product_id, user_id=user_id, user_phone=phone)
-        purchase = get_purchase_by_reference(ref)
-        return jsonify({
-            'success': True,
-            'purchaseReference': ref,
-            'purchase': public_purchase(purchase)
-        }), 200
-    except Exception:
-        logger.exception('Failed to create purchase request')
-        return jsonify({'success': False, 'error': 'SERVER_ERROR'}), 500
-
-
-@app.route('/api/v1/purchases/<ref>', methods=['GET'])
-def get_purchase_api(ref):
-    """Retrieve purchase summary by Purchase Reference.
-    
-    Success: { "success": true, "purchase": {...} }
-    """
-    purchase = get_purchase_by_reference(ref)
-    if not purchase:
-        return jsonify({'success': False, 'error': 'NOT_FOUND'}), 404
-    return jsonify({
-        'success': True,
-        'purchase': public_purchase(purchase)
-    }), 200
-
-
-@app.route('/api/v1/android/purchase-request', methods=['POST'])
-def android_purchase_request_api():
-    """Register the order the Android app just showed the buyer.
-
-    Body: { "reference": "TH-7F92K", "productId": "...", "language": "am", ... }
-    The app then opens t.me/<bot>?start=<reference>. The price always comes
-    from this server; the amount the app sends is ignored.
-
-    Success: {success, reference, amount, status}, amount in ETB
-    """
-    body = request.get_json(silent=True) or {}
-    reference = str(body.get('reference') or '').strip().upper()
-    if not re.match(r'^TH-[A-Z0-9]{5}$', reference):
-        return jsonify({'success': False, 'error': 'BAD_REQUEST'}), 400
-    if not rate_limit_redeem('purchase-ip:' + _client_ip(), ANDROID_IP_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
-        return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
-    product_id = str(body.get('productId') or '')
-    if not get_product_config(product_id):
-        return jsonify({'success': False, 'error': 'INVALID_PRODUCT_ID'}), 400
-
-    ref = create_purchase_request(product_id, reference=reference, language=body.get('language'))
-    if ref is None:
-        return jsonify({'success': False, 'error': 'REFERENCE_TAKEN'}), 409
-    return jsonify({'success': True, 'reference': ref,
-                    'amount': get_product_price(product_id) // 100,
-                    'status': get_purchase_by_reference(ref).get('status')}), 200
+    return jsonify({'success': True, 'amount': price // 100}), 200
 
 
 def _authenticate(body):

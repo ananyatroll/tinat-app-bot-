@@ -16,7 +16,7 @@ import flask_app as f
 import run_local
 
 ADMIN, BUYER, OTHER = 1, 77, 88
-STORES = ('USERS_FILE', 'VOUCHERS_FILE', 'ENTITLEMENTS_FILE', 'PURCHASES_FILE',
+STORES = ('USERS_FILE', 'VOUCHERS_FILE', 'ENTITLEMENTS_FILE',
           'PACKAGES_FILE', 'ACCESS_TOKENS_FILE', 'AUTH_TOKENS_FILE', 'PROCESSED_UPDATES_FILE')
 
 
@@ -137,10 +137,6 @@ class Security(BotTestCase):
             self.assertRegex(code, r'^[A-Z2-9]{12}$')
             self.assertNotIn(code, public)
 
-    def test_purchase_api_hides_the_buyer(self):
-        ref = self.client.post('/api/v1/purchases/create', json={'productId': 'uat', 'phone': '0911111111', 'userId': '9'}).get_json()['purchaseReference']
-        self.assertNotIn('911111111', self.client.get('/api/v1/purchases/' + ref).get_data(as_text=True))
-
     def test_token_is_not_logged(self):
         with mock.patch.object(f.requests.Session, 'post', side_effect=f.requests.ConnectionError('/bot1:FAKE/sendMessage failed')), \
                 self.assertLogs(f.logger) as logs:
@@ -209,10 +205,8 @@ class Buying(BotTestCase):
             self.assertIn('not on sale', self.texts(OTHER)[0])
             self.assertFalse([b for b in self.buttons() if 'coc' in b])
             self.assertNotEqual((f._get_draft(OTHER) or {}).get('step'), 'phone')
-        self.client.post('/api/v1/android/purchase-request', json={'reference': 'TH-C0C11', 'productId': 'coc_law'})
-        for message in ('/start TH-C0C11', 'TH-C0C11'):
-            self.say(message, OTHER)
-            self.assertIn('not on sale', self.texts(OTHER)[0])
+        self.say('/start coc_law-en', OTHER)
+        self.assertIn('not on sale', self.texts(OTHER)[0])
 
     @mock.patch.object(f, 'COC_ON_SALE', True)
     def test_every_menu_button_leads_somewhere(self):
@@ -276,25 +270,36 @@ class Buying(BotTestCase):
             again = self.client.get('/api/v1/android/entitlement', headers={'Authorization': 'Bearer ' + body['accessToken']}).get_json()
             self.assertEqual((again['package']['id'], again['package']['productId']), (app_id, product))
 
-    def test_app_order_link_opens_the_order(self):
-        order = {'reference': 'TH-7F92K', 'productId': 'exit_exam_full', 'category': 'exit_exam', 'plan': 'full_package',
-                 'amount': 1, 'currency': 'ETB', 'language': 'am'}
-        self.assertEqual(self.client.post('/api/v1/android/purchase-request', json=order).get_json(),
-                         {'success': True, 'reference': 'TH-7F92K', 'status': 'pending', 'amount': 300})
-        self.assertEqual(self.client.post('/api/v1/android/purchase-request', json=dict(order, productId='uat')).status_code, 409)
-        self.say('/start TH-7F92K')
-        self.assertIn('Exit Exam', self.texts()[0])
-        self.assertIn('300 ETB', self.texts()[0])
+    def test_the_app_link_opens_the_chosen_package(self):
+        self.say('/start exit_exam_full-am')
+        self.assertEqual(self.texts(), [f.MESSAGES['am']['order_summary'] % ('Exit Exam', '300 ETB')])
         self.assertEqual(f.get_user_lang(BUYER), 'am')
-        self.tap('confirm_ref:TH-7F92K')
+        self.tap('lang:en')
+        self.assertEqual(self.texts(), [f.MESSAGES['en']['order_summary'] % ('Exit Exam', '300 ETB')])
+        self.tap('confirm_order')
         self.assertIn('Exit Exam', self.texts()[0])
         req = self.pay()
-        self.assertEqual((req['purchaseReference'], req['packageKey'], req['priceCents']), ('TH-7F92K', 'exit-exam', 30000))
-        self.tap('approve:' + req['requestId'], ADMIN)
-        self.activate('0911111111', self.code_for(req))
-        self.assertEqual(f.get_purchase_by_reference('TH-7F92K')['status'], 'redeemed')
-        self.say('/start TH-7F92K')
-        self.assertEqual(self.texts(), [f.get_msg(BUYER, 'already_redeemed_ref')])
+        self.assertEqual((req['packageKey'], req['priceCents']), ('exit-exam', 30000))
+        # The language chosen in the bot stays
+        self.say('/start uat_all-so')
+        self.assertEqual(f.get_user_lang(BUYER), 'en')
+        self.tap('cancel_order')
+        self.assertEqual(f._get_draft(BUYER)['step'], 'package')
+
+    def test_every_app_link_fits_in_telegram(self):
+        with mock.patch.object(f, 'COC_ON_SALE', True):
+            for product in [*f.CANONICAL_PRODUCTS, *f.PRODUCT_ALIASES,
+                            *('university_%s_course_%s' % (key, course) for key, courses in f.UNIVERSITY_COURSES.items() for course in courses)]:
+                link = product.replace('university_', 'u_', 1) + '-en'
+                self.assertRegex(link, r'^[A-Za-z0-9_-]{1,64}$')
+                self.assertEqual(f.read_app_order(link)[0]['key'], f.get_package_by_key(product)['key'], product)
+
+    def test_the_app_gets_the_price_the_bot_asks_for(self):
+        price = lambda product: self.client.get('/api/v1/android/price', query_string={'productId': product})
+        self.assertEqual(price('exit_exam_full').get_json(), {'success': True, 'amount': 300})
+        f.set_product_price('exit-exam', 45000)
+        self.assertEqual(price('exit_exam_full').get_json()['amount'], 450)
+        self.assertEqual(price('nothing').status_code, 400)
 
     def test_every_product_the_app_sells_is_known(self):
         for product in ('euee_natural', 'euee_social', 'euee_full', 'aau_uat', 'uat_aastu_astu', 'uat_all', 'aau_uat_full',
@@ -312,11 +317,11 @@ class Buying(BotTestCase):
         for unknown in ('university_bais_course_nothing', 'university_economics_course_bais_y2_s1_mgmt', 'university_nonsense_course_bais_y2_s1_mgmt'):
             self.assertIsNone(f.get_product_config(unknown), unknown)
 
-    def test_unknown_reference_and_small_talk_get_an_answer(self):
-        self.say('/start TH-ZZZZZ')
-        self.assertIn('TH-ZZZZZ', self.texts()[0])
-        self.say('hello')
-        self.assertEqual(self.texts(), [f.get_start_message(BUYER)])
+    def test_unknown_links_and_small_talk_get_an_answer(self):
+        self.tap('lang:en')
+        for text in ('/start nothing-en', '/start TH-7F92K', '/start exit_exam_full', 'TH-7F92K', 'hello'):
+            self.say(text)
+            self.assertEqual(self.texts(), [f.get_start_message(BUYER)], text)
 
     def test_only_the_buyers_own_shared_phone_counts(self):
         self.tap('package:exit-exam')
@@ -561,8 +566,6 @@ class BuyerExperience(BotTestCase):
             self.assertEqual(len(self.requests()), number)
 
     def test_only_members_of_the_channel_can_use_the_bot(self):
-        self.client.post('/api/v1/android/purchase-request', json={
-            'reference': 'TH-7F92K', 'productId': 'exit_exam_full', 'amount': 1, 'currency': 'ETB', 'language': 'am'})
         self.member_reply = {'ok': True, 'result': {'status': 'left'}}
         for first in (lambda: self.say('/start'), lambda: self.say('hello'), lambda: self.tap('package:exit-exam')):
             first()
@@ -570,29 +573,27 @@ class BuyerExperience(BotTestCase):
         self.tap('lang:om')
         wall = [f.MESSAGES['om']['join_first']]
         self.assertEqual(self.texts(), wall)
-        for text in ('/start', '/myaccess', '/help', 'hello', 'TH-7F92K'):
+        for text in ('/start', '/myaccess', '/help', 'hello'):
             self.say(text)
             self.assertEqual(self.texts(), wall, text)
-        for data in ('package:exit-exam', 'cat:main', 'method:cbe', 'confirm_ref:TH-7F92K'):
+        for data in ('package:exit-exam', 'cat:main', 'method:cbe', 'confirm_order'):
             self.tap(data)
             self.assertEqual(self.texts(), wall, data)
         self.share('+251911111111')
         self.assertEqual(self.texts(), wall)
         self.dispatch({'message': {'chat': {'id': BUYER}, 'from': {'id': BUYER}, 'photo': [{'file_id': 'x'}]}})
         self.assertEqual(self.texts()[-1:], wall)
-        # An order from the app is still there after joining
-        self.say('/start TH-7F92K')
-        self.assertIn('joined:TH-7F92K', str(self.sent))
+        # What was chosen in the app is still there after joining
+        self.say('/start exit_exam_full-am')
+        self.assertEqual(self.texts(), wall)
         self.tap('lang:am')
-        self.assertIn('joined:TH-7F92K', str(self.sent))
-        self.tap('joined:TH-7F92K')
+        self.tap('joined')
         self.assertFalse(self.texts())
         self.assertTrue([p for m, p in self.sent if m == 'answerCallbackQuery'][0]['show_alert'])
         self.member_reply = {'ok': True, 'result': {'status': 'member'}}
-        self.tap('joined:TH-7F92K')
-        self.assertEqual(f._get_draft(BUYER)['purchaseReference'], 'TH-7F92K')
-        self.tap('joined:')
-        self.assertTrue(self.texts())
+        self.tap('joined')
+        self.assertEqual(self.texts(), [f.MESSAGES['am']['order_summary'] % ('Exit Exam', '300 ETB')])
+        self.assertEqual(f._get_draft(BUYER)['package'], 'exit-exam')
         self.member_reply = {'ok': True, 'result': {'status': 'left'}}
         self.say('/packages', ADMIN)
         self.assertNotIn('join_first', str(self.sent))
@@ -672,18 +673,22 @@ class Api(BotTestCase):
 
 
 class Reliability(BotTestCase):
-    def test_reopening_a_paid_order_does_not_ask_for_money_again(self):
-        ref = f.create_purchase_request('exit_exam')
-        self.say('/start ' + ref)
-        self.tap('confirm_ref:' + ref)
+    def test_reopening_from_the_app_does_not_ask_for_money_again(self):
+        link = '/start exit_exam-en'
+        self.say(link)
+        self.tap('confirm_order')
         req = self.pay()
-        self.say('/start ' + ref)
+        self.say(link)
         self.assertEqual(self.texts(), [f.build_status_pending_message(req)])
-        self.say('/start ' + ref, OTHER)
-        self.assertEqual(self.texts(), [f.MESSAGES['en']['already_redeemed_ref']])
-        self.tap('reject:' + req['requestId'], ADMIN)
-        self.say('/start ' + ref)
+        self.say(link, OTHER)
         self.assertIn('Exit Exam', self.texts()[0])
+        self.assertIn('confirm_order', str(self.sent))
+        self.tap('approve:' + req['requestId'], ADMIN)
+        self.say(link)
+        self.assertIn('show_c:' + req['requestId'], str(self.sent))
+        self.activate('0911111111', self.code_for(req))
+        self.say(link)
+        self.assertIn('confirm_order', str(self.sent))
 
     def test_myaccess_shows_every_code_but_only_to_channel_members(self):
         codes = []
@@ -794,13 +799,11 @@ class Speed(BotTestCase):
         def buy(uid):
             for text in ('/start', '/start'):
                 f.handle_message({'message': {'chat': {'id': uid}, 'from': {'id': uid, 'first_name': 'N%d' % uid}, 'text': text}})
-            f.create_purchase_request('exit_exam', user_id=uid)
         with run_local.ThreadPoolExecutor(8) as pool:
             list(pool.map(buy, range(100, 140)))
         data = f.read_json(f.USERS_FILE, {})
         self.assertEqual({u: data['users'][u]['firstName'] for u in data['users']}, {str(u): 'N%d' % u for u in range(100, 140)})
         self.assertEqual(len(data['drafts']), 40)
-        self.assertEqual(len(f.read_json(f.PURCHASES_FILE, {})['purchases']), 40)
 
     def test_telegram_is_asked_again_after_a_closed_connection_or_a_limit(self):
         def reply(payload):

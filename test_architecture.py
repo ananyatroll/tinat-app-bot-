@@ -2,7 +2,6 @@ import unittest
 import os
 import shutil
 import tempfile
-import json
 import flask_app
 
 class TestTemhiroBotArchitecture(unittest.TestCase):
@@ -12,7 +11,6 @@ class TestTemhiroBotArchitecture(unittest.TestCase):
         flask_app.USERS_FILE = os.path.join(self.temp_dir, "users.json")
         flask_app.VOUCHERS_FILE = os.path.join(self.temp_dir, "vouchers.json")
         flask_app.ENTITLEMENTS_FILE = os.path.join(self.temp_dir, "entitlements.json")
-        flask_app.PURCHASES_FILE = os.path.join(self.temp_dir, "purchases.json")
         flask_app.PACKAGES_FILE = os.path.join(self.temp_dir, "packages.json")
         flask_app.ADMIN_CHAT_ID = "12345"
         flask_app.app.testing = True
@@ -35,62 +33,6 @@ class TestTemhiroBotArchitecture(unittest.TestCase):
         coc_product = flask_app.CANONICAL_PRODUCTS.get('coc_medicine')
         self.assertIsNotNone(coc_product)
         self.assertEqual(coc_product['priceCents'], 30000)
-
-    def test_purchase_reference_api(self):
-        res = self.client.post('/api/v1/purchases/create', json={
-            'productId': 'freshman_natural_science_y1_full_year'
-        })
-        self.assertEqual(res.status_code, 200)
-        data = res.get_json()
-        self.assertTrue(data.get('success'))
-        ref = data.get('purchaseReference')
-        self.assertTrue(ref.startswith('TH-'))
-        purchase = data.get('purchase')
-        self.assertEqual(purchase.get('priceCents'), 50000)
-
-        get_res = self.client.get(f'/api/v1/purchases/{ref}')
-        self.assertEqual(get_res.status_code, 200)
-        get_data = get_res.get_json()
-        self.assertTrue(get_data.get('success'))
-        get_purchase = get_data.get('purchase')
-        self.assertEqual(get_purchase['productId'], 'freshman_natural_science_y1_full_year')
-        self.assertEqual(get_purchase['priceCents'], 50000)
-        self.assertEqual(sorted(get_purchase['entitlements']), ['freshman_natural_science_y1_sem1', 'freshman_natural_science_y1_sem2'])
-
-    def test_telegram_purchase_ref_state_machine_and_approval(self):
-        user_id = 998877
-        user_obj = {'id': user_id, 'first_name': 'TestUser'}
-
-        # 1. Create a Purchase Reference
-        res = self.client.post('/api/v1/purchases/create', json={
-            'productId': 'freshman_natural_science_y1_full_year',
-            'userId': str(user_id)
-        })
-        self.assertEqual(res.status_code, 200)
-        ref = res.get_json()['purchaseReference']
-
-        # 2. User inputs purchase reference in Telegram chat
-        handled = flask_app.handle_draft_step(user_obj, ref)
-        self.assertTrue(handled)
-
-        draft = flask_app._get_draft(user_id)
-        self.assertEqual(draft['step'], 'ref_confirm')
-        self.assertEqual(draft['purchaseReference'], ref)
-
-        # 3. User clicks Confirm
-        callback_update = {
-            'callback_query': {
-                'id': 'cb_123',
-                'data': f'confirm_ref:{ref}',
-                'from': user_obj,
-                'message': {'chat': {'id': user_id}, 'message_id': 1}
-            }
-        }
-        cb_handled = flask_app.handle_callback(callback_update)
-        self.assertTrue(cb_handled)
-
-        draft_after_confirm = flask_app._get_draft(user_id)
-        self.assertEqual(draft_after_confirm['step'], 'phone')
 
     def test_repeat_purchases_and_language_switching(self):
         user_id = 112233
