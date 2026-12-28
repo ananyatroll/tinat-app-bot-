@@ -227,7 +227,7 @@ class Buying(BotTestCase):
         self.assertEqual(len([p for p in products if p.startswith('university_')]), 15 * 4 * 3)
         self.assertEqual(len([p for p in products if p.startswith('freshman_')]), 6)
         self.assertEqual(len([p for p in products if p.startswith('coc_')]), 7)
-        self.assertTrue({'euee-prep', 'exit-exam', 'aau_uat', 'uat_aastu_astu', 'uat_all'} <= products)
+        self.assertTrue({'euee-prep', 'remedial_natural', 'remedial_social', 'exit-exam', 'aau_uat', 'uat_aastu_astu', 'uat_all'} <= products)
 
     def test_full_purchase_and_activation_for_every_format_of_phone(self):
         for n, phone in enumerate(['0911111111', '911111111', '+251911111111', '251911111111']):

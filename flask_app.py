@@ -6,7 +6,7 @@ Telegram is configured in webhook mode and POSTs every update to
 https://<username>.pythonanywhere.com/telegram-webhook
 
 Feature parity with the current Node.js bot:
-   - /start package chooser (EUEE Prep, Freshman, UAT, University Department, Exit Exam)
+   - /start package chooser (EUEE Prep, Remedial, Freshman, UAT, University Department, Exit Exam)
   - state machine: package -> phone (verified via Telegram contact share) ->
     payment method (CBE/Telebirr) -> name -> transaction link -> transaction ID
   - admin approval with Approve / Reject inline buttons
@@ -1633,6 +1633,13 @@ def build_uat_keyboard(user_id=None):
             for key in ('aau_uat', 'uat_aastu_astu', 'uat_all')]
     return {'inline_keyboard': rows + [_back_button(user_id, 'cat:main')]}
 
+def build_remedial_keyboard(user_id=None):
+    return {'inline_keyboard': [
+        _price_button('🧪 ' + get_msg(user_id, 'natural'), 'remedial_natural'),
+        _price_button('📐 ' + get_msg(user_id, 'social'), 'remedial_social'),
+        _back_button(user_id, 'cat:main'),
+    ]}
+
 def build_university_year_keyboard(user_id=None):
     def year(n):
         return {'text': get_msg(user_id, 'year', n), 'callback_data': 'univ_yr:%d' % n}
@@ -1662,6 +1669,8 @@ def build_package_keyboard(user_id=None):
         {'text': '%s: %s' % (pkg['label'], format_money(pkg['priceCents'], pkg['currency'])),
          'callback_data': 'package:%s' % pkg['key']}
     ] for pkg in load_packages() if is_on_sale(pkg['key'])]
+    # Not in the package list, because the list saved on the server is older than this package
+    rows.insert(1, [{'text': 'Remedial: %s' % format_money(get_product_price('remedial_natural')), 'callback_data': 'package:remedial'}])
     if COC_ON_SALE:
         rows.append([{'text': 'COC Exam Preparation', 'callback_data': 'package:coc'}])
     if user_id:
@@ -3427,6 +3436,11 @@ def handle_callback(update):
             answer_callback_query(callback_id, 'University Department')
             if message_id:
                 edit_message_text(chat_id, message_id, get_msg(user.get('id'), 'choose_year'), reply_markup=build_university_year_keyboard(user.get('id')))
+            return True
+        if package_key == 'remedial':
+            answer_callback_query(callback_id, 'Remedial')
+            if message_id:
+                edit_message_text(chat_id, message_id, get_msg(user.get('id'), 'choose_stream'), reply_markup=build_remedial_keyboard(user.get('id')))
             return True
         if package_key == 'uat':
             answer_callback_query(callback_id, 'UAT')
