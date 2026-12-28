@@ -282,3 +282,9 @@ The app stores the `accessToken` in Android secure storage (Keystore) and uses i
 Success (`200`): `{ "success": true, "amount": 400 }`, in ETB. Errors: `INVALID_PRODUCT_ID` (400), `RATE_LIMITED` (429).
 
 The app opens the bot with `https://t.me/<bot>?start=<productId>-<language>`, for example `uat_all-am`. `university_` is written `u_`, because Telegram allows 64 characters. The bot always asks for the price of this server.
+
+### Ask for a missing course: `POST /api/v1/android/course-request`
+
+Body: `{ "department": "Law", "university": "Hawassa University", "year": "3", "semester": "2", "courseName": "Tax Law", "courseCode": "LAWS 3042" }`. Only `courseCode` may be empty. The bot sends it to the admin's chat and does not store it.
+
+Success (`200`): `{ "success": true }`. Errors: `BAD_REQUEST` (400), `RATE_LIMITED` (429), `NOT_SENT` (500, Telegram did not take it).

@@ -3677,6 +3677,36 @@ def android_price_api():
     return jsonify({'success': True, 'amount': price // 100}), 200
 
 
+COURSE_REQUEST_FIELDS = (
+    ('department', 'Department'), ('university', 'University'), ('year', 'Year'),
+    ('semester', 'Semester'), ('courseName', 'Course'), ('courseCode', 'Course code'),
+)
+
+
+@app.route('/api/v1/android/course-request', methods=['POST'])
+def android_course_request_api():
+    """A student misses a course in the app. The request goes to the admin's chat, and is not stored here.
+
+    Body: {department, university, year, semester, courseName, courseCode}; only courseCode may be empty
+    """
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'success': False, 'error': 'BAD_REQUEST'}), 400
+    # One line each, so nobody can write a message that looks like it is from the bot itself
+    values = {key: ' '.join(str(body.get(key) or '').split())[:120] for key, _ in COURSE_REQUEST_FIELDS}
+    if not all(value for key, value in values.items() if key != 'courseCode'):
+        return jsonify({'success': False, 'error': 'BAD_REQUEST'}), 400
+    if not rate_limit_redeem('course-ip:' + _client_ip(), 10, ANDROID_RATE_LIMIT_WINDOW_MS):
+        return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
+    if not rate_limit_redeem('course-all', 100, 60 * 60 * 1000):
+        return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
+    lines = ['%s: %s' % (label, values[key] or 'not given') for key, label in COURSE_REQUEST_FIELDS]
+    sent = send_message(ADMIN_CHAT_ID, '📚 A student asks for a course\n\n' + '\n'.join(lines)) if ADMIN_CHAT_ID else None
+    if not (sent or {}).get('ok'):
+        return jsonify({'success': False, 'error': 'NOT_SENT'}), 500
+    return jsonify({'success': True}), 200
+
+
 def _authenticate(body):
     """Resolve the authenticated Telegram user id from a request body.
 

@@ -301,6 +301,21 @@ class Buying(BotTestCase):
         self.assertEqual(price('exit_exam_full').get_json()['amount'], 450)
         self.assertEqual(price('nothing').status_code, 400)
 
+    def test_a_request_for_a_missing_course_goes_to_the_admin(self):
+        wish = {'department': 'Law', 'university': 'Hawassa University', 'year': '3', 'semester': '2', 'courseName': 'Tax\nLaw', 'courseCode': 'LAWS 3042'}
+        ask = lambda **changed: self.client.post('/api/v1/android/course-request', json={**wish, **changed})
+        self.sent.clear()
+        self.assertEqual(ask().get_json(), {'success': True})
+        text = self.texts(ADMIN)[0]
+        for word in ('Law', 'Hawassa University', 'Year: 3', 'Semester: 2', 'Course: Tax Law', 'LAWS 3042'):
+            self.assertIn(word, text)
+        self.assertEqual(ask(courseCode='').status_code, 200)
+        self.assertEqual(ask(courseName=' ').status_code, 400)
+        self.assertEqual(self.client.post('/api/v1/android/course-request', json=['x']).status_code, 400)
+        with mock.patch.object(f, 'tg_call', return_value=None):
+            self.assertEqual(ask().get_json()['error'], 'NOT_SENT')
+        self.assertIn(429, [ask().status_code for _ in range(10)])
+
     def test_every_product_the_app_sells_is_known(self):
         for product in ('euee_natural', 'euee_social', 'euee_full', 'aau_uat', 'uat_aastu_astu', 'uat_all', 'aau_uat_full',
                         'exit_exam', 'exit_exam_full', 'department', 'department_full', 'coc_cs_is',
