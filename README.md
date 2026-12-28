@@ -12,6 +12,7 @@ This bot collects a user's selected package, verified phone number, name, and pa
 - Shows the admin the sender, amount and receipt link read from the SMS (the whole SMS when one of them is missing) and asks whether the payment arrived, with "Yes, I got it" / "No, I did not" buttons
 - Approving a payment immediately creates a voucher and sends it to the buyer
 - Warns the admin when a payment was already used or the SMS holds a strange link, and refuses to approve the same payment twice
+- University: department, then semester, then up to seven courses (`courses.json`, 100 ETB each), as in the app. Exit exam: department, then the list of its courses (`exit_courses.json`); the order names the department
 - The Android app opens the bot with the chosen package and language in the link: `t.me/<bot>?start=<productId>-<language>` (`university_` is written `u_`, because Telegram allows 64 characters). Nothing is stored for it
 - Rejected payments are marked rejected and never issue a voucher
 - `/myaccess` shows every unused code, but only to members of the channel
@@ -91,7 +92,7 @@ Example `PACKAGES_JSON`:
 
 ```json
 [
-	{"key":"euee-prep","label":"EUEE Prep","priceCents":30000,"currency":"ETB","phrasePool":"euee-prep"},
+	{"key":"euee-prep","label":"ESSLCE Prep (EUEE)","priceCents":30000,"currency":"ETB","phrasePool":"euee-prep"},
 	{"key":"freshman","label":"Freshman","priceCents":30000,"currency":"ETB","phrasePool":"freshman"},
 	{"key":"uat","label":"UAT","priceCents":30000,"currency":"ETB","phrasePool":"uat"},
 	{"key":"university-department","label":"University Department","priceCents":30000,"currency":"ETB","phrasePool":"university-department"},

@@ -6,7 +6,7 @@ Telegram is configured in webhook mode and POSTs every update to
 https://<username>.pythonanywhere.com/telegram-webhook
 
 Feature parity with the current Node.js bot:
-   - /start package chooser (EUEE Prep, Remedial, Freshman, UAT, University Department, Exit Exam)
+   - /start package chooser (ESSLCE Prep, Remedial, Freshman, UAT, University Department, Exit Exam)
   - state machine: package -> phone (verified via Telegram contact share) ->
     payment method (CBE/Telebirr) -> name -> transaction link -> transaction ID
   - admin approval with Approve / Reject inline buttons
@@ -824,7 +824,7 @@ CANONICAL_PRODUCTS = {
     'euee-prep': {
         'id': 'euee-prep',
         'category': 'freshman',
-        'label': 'EUEE Prep',
+        'label': 'ESSLCE Prep (EUEE)',
         'priceCents': 30000,
         'currency': 'ETB',
         'entitlements': ['euee-prep'],
@@ -851,7 +851,7 @@ CANONICAL_PRODUCTS = {
     'euee_natural': {
         'id': 'euee_natural',
         'category': 'euee',
-        'label': 'EUEE Prep - Natural Science',
+        'label': 'ESSLCE Prep (EUEE) - Natural Science',
         'priceCents': 30000,
         'currency': 'ETB',
         'entitlements': ['euee_natural'],
@@ -860,7 +860,7 @@ CANONICAL_PRODUCTS = {
     'euee_social': {
         'id': 'euee_social',
         'category': 'euee',
-        'label': 'EUEE Prep - Social Science',
+        'label': 'ESSLCE Prep (EUEE) - Social Science',
         'priceCents': 30000,
         'currency': 'ETB',
         'entitlements': ['euee_social'],
@@ -1050,6 +1050,10 @@ COURSE_DISCOUNT_PERCENT = {}
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'courses.json'), encoding='utf-8') as _courses_file:
     UNIVERSITY_COURSES = json.load(_courses_file)
 
+# {department: [course name]}: what the exit exam of the department asks, the same list as in the app
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'exit_courses.json'), encoding='utf-8') as _exit_file:
+    EXIT_COURSES = json.load(_exit_file)
+
 
 def course_sign(course_id):
     """Three signs that stand for a course, the same as in the app."""
@@ -1183,7 +1187,7 @@ def app_package_id(product_id):
 # ---------------------------------------------------------------------------
 
 DEFAULT_PACKAGES = [
-    {'key': 'euee-prep', 'label': 'EUEE Prep', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'euee-prep'},
+    {'key': 'euee-prep', 'label': 'ESSLCE Prep (EUEE)', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'euee-prep'},
     {'key': 'freshman', 'label': 'Freshman', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'freshman'},
     {'key': 'uat', 'label': 'UAT', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'uat'},
     {'key': 'university-department', 'label': 'University Department', 'priceCents': 30000, 'currency': 'ETB', 'phrasePool': 'university-department'},
@@ -1202,6 +1206,10 @@ def _packages_from_env():
     return _clean_packages(parsed) or None
 
 
+# The list saved on the server still has the old name
+RENAMED_LABELS = {'EUEE Prep': 'ESSLCE Prep (EUEE)'}
+
+
 def _clean_packages(items):
     packages = []
     for item in items if isinstance(items, list) else []:
@@ -1212,10 +1220,11 @@ def _clean_packages(items):
             price = int(float(item.get('priceCents', item.get('price_cents', 0))))
         except (TypeError, ValueError):
             price = 0
+        label = str(item.get('label') or item.get('name') or key).strip()
         if key and price > 0:
             packages.append({
                 'key': key,
-                'label': str(item.get('label') or item.get('name') or key).strip(),
+                'label': RENAMED_LABELS.get(label, label),
                 'priceCents': price,
                 'currency': str(item.get('currency') or 'ETB').upper(),
                 'phrasePool': str(item.get('phrasePool') or item.get('pool') or key).strip(),
@@ -1308,8 +1317,14 @@ MESSAGES = {
         'btn_back': '🔙 Back',
         'choose_stream': '🎓 Freshman: choose your stream',
         'choose_plan': 'Choose your semester:',
-        'choose_year': '🏛 University: choose your year',
         'choose_dept': 'Choose your department:',
+        'choose_semester': 'Choose the semester:',
+        'pick_courses': 'Tap the courses you want, up to %s. Each course is %s.',
+        'picked': 'Your courses:',
+        'order_courses': 'Order %s: %s',
+        'other_semester': 'Other semester',
+        'courses_full': 'You can order up to %s courses at a time.',
+        'exit_courses': 'Courses in this exit exam:',
         'choose_uni': '📚 UAT: choose your university',
         'natural': 'Natural Science',
         'social': 'Social Science',
@@ -1364,8 +1379,14 @@ MESSAGES = {
         'btn_back': '🔙 ተመለስ',
         'choose_stream': '🎓 ፍሬሽማን: ዘርፍዎን ይምረጡ',
         'choose_plan': 'ሴሚስተርዎን ይምረጡ:',
-        'choose_year': '🏛 ዩኒቨርሲቲ: ዓመትዎን ይምረጡ',
         'choose_dept': 'ዲፓርትመንትዎን ይምረጡ:',
+        'choose_semester': 'ሴሚስተሩን ይምረጡ:',
+        'pick_courses': 'የሚፈልጓቸውን ኮርሶች ይንኩ፣ እስከ %s ድረስ። አንድ ኮርስ %s ነው።',
+        'picked': 'የመረጧቸው ኮርሶች:',
+        'order_courses': '%s ይዘዙ: %s',
+        'other_semester': 'ሌላ ሴሚስተር',
+        'courses_full': 'በአንድ ጊዜ እስከ %s ኮርሶች ማዘዝ ይችላሉ።',
+        'exit_courses': 'በዚህ መውጫ ፈተና ውስጥ ያሉ ኮርሶች:',
         'choose_uni': '📚 UAT: ዩኒቨርሲቲዎን ይምረጡ',
         'natural': 'የተፈጥሮ ሳይንስ',
         'social': 'የማኅበራዊ ሳይንስ',
@@ -1420,8 +1441,14 @@ MESSAGES = {
         'btn_back': '🔙 Duubatti',
         'choose_stream': '🎓 Freshman: damee keessan filadhaa',
         'choose_plan': 'Semisteera keessan filadhaa:',
-        'choose_year': '🏛 Yuunivarsiitii: waggaa keessan filadhaa',
         'choose_dept': 'Muummee keessan filadhaa:',
+        'choose_semester': 'Semisteera filadhaa:',
+        'pick_courses': 'Koorsiiwwan barbaaddan tuqaa, hanga %s. Koorsiin tokko %s dha.',
+        'picked': 'Koorsiiwwan filattan:',
+        'order_courses': '%s ajajaa: %s',
+        'other_semester': 'Semisteera biraa',
+        'courses_full': 'Yeroo tokkotti koorsiiwwan hanga %s ajajuu dandeessu.',
+        'exit_courses': "Koorsiiwwan qormaata ba'umsaa kana keessa jiran:",
         'choose_uni': '📚 UAT: yuunivarsiitii keessan filadhaa',
         'natural': 'Saayinsii Uumamaa',
         'social': 'Saayinsii Hawaasaa',
@@ -1476,8 +1503,14 @@ MESSAGES = {
         'btn_back': '🔙 Dib u noqo',
         'choose_stream': '🎓 Freshman: dooro qaybtaada',
         'choose_plan': 'Dooro simistarkaaga:',
-        'choose_year': '🏛 Jaamacad: dooro sannadkaaga',
         'choose_dept': 'Dooro waaxdaada:',
+        'choose_semester': 'Dooro simistarka:',
+        'pick_courses': 'Taabo koorsooyinka aad rabto, ilaa %s. Koorso kasta waa %s.',
+        'picked': 'Koorsooyinkaaga:',
+        'order_courses': 'Dalbo %s: %s',
+        'other_semester': 'Simistar kale',
+        'courses_full': 'Hal mar waxaad dalban kartaa ilaa %s koorso.',
+        'exit_courses': 'Koorsooyinka imtixaankan bixitaanka:',
         'choose_uni': '📚 UAT: dooro jaamacaddaada',
         'natural': 'Sayniska Dabiiciga',
         'social': 'Sayniska Bulshada',
@@ -1532,8 +1565,14 @@ MESSAGES = {
         'btn_back': '🔙 ተመለስ',
         'choose_stream': '🎓 ፍሬሽማን: ዘርፍኹም ምረጹ',
         'choose_plan': 'ሴሚስተርኩም ምረጹ:',
-        'choose_year': '🏛 ዩኒቨርሲቲ: ዓመትኩም ምረጹ',
         'choose_dept': 'ዲፓርትመንትኩም ምረጹ:',
+        'choose_semester': 'ሴሚስተር ምረጹ:',
+        'pick_courses': 'እትደልይዎም ኮርሳት ጠውቑ፣ ክሳብ %s። ሓደ ኮርስ %s እዩ።',
+        'picked': 'ዝመረጽክምዎም ኮርሳት:',
+        'order_courses': '%s ኣዝዙ: %s',
+        'other_semester': 'ካልእ ሴሚስተር',
+        'courses_full': 'ብሓደ ግዜ ክሳብ %s ኮርሳት ክትእዝዙ ትኽእሉ።',
+        'exit_courses': 'ኣብዚ መውጽኢ ፈተና ዘለዉ ኮርሳት:',
         'choose_uni': '📚 UAT: ዩኒቨርሲቲኹም ምረጹ',
         'natural': 'ተፈጥሮ ሳይንስ',
         'social': 'ማሕበራዊ ሳይንስ',
@@ -1640,15 +1679,66 @@ def build_remedial_keyboard(user_id=None):
         _back_button(user_id, 'cat:main'),
     ]}
 
-def build_university_year_keyboard(user_id=None):
-    def year(n):
-        return {'text': get_msg(user_id, 'year', n), 'callback_data': 'univ_yr:%d' % n}
-    return {'inline_keyboard': [[year(2), year(3)], [year(4), year(5)], _back_button(user_id, 'cat:main')]}
+def department_label(dept):
+    return dict((key, label) for label, key in UNIVERSITY_DEPARTMENTS)[dept]
 
-def build_university_dept_keyboard(year, user_id=None):
-    rows = [[{'text': label, 'callback_data': 'univ_dept:%s:y%s' % (dept_key, year)}]
-            for label, dept_key in UNIVERSITY_DEPARTMENTS]
-    return {'inline_keyboard': rows + [_back_button(user_id, 'cat:university')]}
+def build_department_keyboard(prefix, user_id=None):
+    return {'inline_keyboard': [[{'text': label, 'callback_data': '%s:%s' % (prefix, key)}] for label, key in UNIVERSITY_DEPARTMENTS]
+            + [_back_button(user_id, 'cat:main')]}
+
+# The courses a buyer picks are kept in the buttons themselves, as three signs for each course, so nothing has to be stored.
+def _courses_by_sign(dept):
+    return {course_sign(course): course for course in UNIVERSITY_COURSES[dept]}
+
+def _semesters(dept):
+    """[(year, semester)] that have courses. A course id names both, as in bais_y2_s1_mgmt."""
+    return sorted({re.search(r'_y(\d)_s(\d)_', course).groups() for course in UNIVERSITY_COURSES[dept]})
+
+def _picked_courses(dept, joined):
+    """The signs of real courses only, in the order the order id needs."""
+    known = _courses_by_sign(dept)
+    return sorted({joined[i:i + 3] for i in range(0, len(joined), 3)} & set(known))[:MAX_COURSES]
+
+def picked_product_id(dept, signs):
+    if len(signs) == 1:
+        return 'university_%s_course_%s' % (dept, _courses_by_sign(dept)[signs[0]])
+    return 'university_%s_set_%s' % (dept, ''.join(signs))
+
+def _picked_text(dept, signs, user_id):
+    known = _courses_by_sign(dept)
+    return ['', get_msg(user_id, 'picked')] + ['✅ ' + UNIVERSITY_COURSES[dept][known[sign]] for sign in signs] if signs else []
+
+def _order_courses_button(dept, signs, user_id):
+    if not signs:
+        return []
+    price = format_money(get_product_price(picked_product_id(dept, signs)))
+    return [[{'text': '🛒 ' + get_msg(user_id, 'order_courses', len(signs), price), 'callback_data': 'cbuy:%s:%s' % (dept, ''.join(signs))}]]
+
+def build_semesters_page(dept, signs=(), user_id=None):
+    rows = [[{'text': '%s, %s' % (get_msg(user_id, 'year', year), get_msg(user_id, 'sem' + semester)),
+              'callback_data': 'cs:%s:%s%s:%s' % (dept, year, semester, ''.join(signs))}] for year, semester in _semesters(dept)]
+    text = '\n'.join([department_label(dept), get_msg(user_id, 'choose_semester')] + _picked_text(dept, signs, user_id))
+    return text, {'inline_keyboard': rows + _order_courses_button(dept, signs, user_id) + [_back_button(user_id, 'cat:university')]}
+
+def build_courses_page(dept, year, semester, signs=(), user_id=None):
+    rows = []
+    for sign, course in ((course_sign(course), course) for course in UNIVERSITY_COURSES[dept] if '_y%s_s%s_' % (year, semester) in course):
+        after = [s for s in signs if s != sign] if sign in signs else sorted([*signs, sign])
+        rows.append([{'text': ('✅ ' if sign in signs else '⬜ ') + UNIVERSITY_COURSES[dept][course],
+                      'callback_data': 'cs:%s:%s%s:%s' % (dept, year, semester, ''.join(after))}])
+    text = '\n'.join([
+        '%s: %s, %s' % (department_label(dept), get_msg(user_id, 'year', year), get_msg(user_id, 'sem' + semester)),
+        get_msg(user_id, 'pick_courses', MAX_COURSES, format_money(COURSE_PRICE_CENTS)),
+    ] + _picked_text(dept, signs, user_id))
+    return text, {'inline_keyboard': rows + _order_courses_button(dept, signs, user_id) + [
+        [{'text': get_msg(user_id, 'other_semester'), 'callback_data': 'cy:%s:%s' % (dept, ''.join(signs))}],
+        _back_button(user_id, 'cat:university')]}
+
+def build_exit_page(dept, user_id=None):
+    text = '\n'.join([department_label(dept), get_msg(user_id, 'exit_courses')] + ['• ' + name for name in EXIT_COURSES[dept]])
+    return text, {'inline_keyboard': [
+        [{'text': '%s: %s' % (CANONICAL_PRODUCTS['exit-exam']['label'], format_money(get_product_price('exit-exam'))), 'callback_data': 'ebuy:%s' % dept}],
+        _back_button(user_id, 'cat:exit')]}
 
 def build_coc_keyboard():
     departments = [
@@ -1667,7 +1757,7 @@ def build_coc_keyboard():
 def build_package_keyboard(user_id=None):
     rows = [[
         {'text': '%s: %s' % (pkg['label'], format_money(pkg['priceCents'], pkg['currency'])),
-         'callback_data': 'package:%s' % pkg['key']}
+         'callback_data': 'cat:exit' if pkg['key'] == 'exit-exam' else 'package:%s' % pkg['key']}
     ] for pkg in load_packages() if is_on_sale(pkg['key'])]
     # Not in the package list, because the list saved on the server is older than this package
     rows.insert(1, [{'text': 'Remedial: %s' % format_money(get_product_price('remedial_natural')), 'callback_data': 'package:remedial'}])
@@ -1720,6 +1810,7 @@ def build_request_message(request, warnings=()):
         '*Package:* %s, %s' % (escape_md(request.get('packageLabel')), format_money(request.get('priceCents'), request.get('currency'))),
         '*Name they typed:* %s' % (escape_md(request.get('name') or full_name)),
         '*Paid with:* %s' % escape_md(request.get('paymentMethodLabel') or 'not known, see the message'),
+        *(['*Department:* %s' % escape_md(department_label(request['examDepartment']))] if request.get('examDepartment') in EXIT_COURSES else []),
         *(['Transaction ID: `%s`' % request['transactionId']] if request.get('transactionId') else []),
         '',
         *proof,
@@ -2603,6 +2694,7 @@ def _submit(data, user_id, draft):
         'transactionLink': draft.get('link'),
         'transactionId': draft.get('txid'),
         'paymentSms': draft.get('sms'),
+        **({'examDepartment': draft['examDepartment']} if draft.get('examDepartment') else {}),
         'status': 'pending',
         'updatedAt': utcnow(),
     })
@@ -3407,23 +3499,50 @@ def handle_callback(update):
             edit_message_text(chat_id, message_id, '🎓 Freshman, %s\n%s' % (stream_name, get_msg(user.get('id'), 'choose_plan')), reply_markup=build_plan_keyboard(prefix, 'cat:freshman', user.get('id')))
         return True
 
-    if data.startswith('univ_yr:'):
-        year = data.split(':', 1)[1]
+    exam_department = None
+    kind, _, rest = data.partition(':')
+    if kind in ('cat', 'univ_yr') and (kind == 'univ_yr' or rest == 'exit'):
+        # univ_yr is a button under an older message, when the year came before the department
         answer_callback_query(callback_id)
         if message_id:
-            edit_message_text(chat_id, message_id, '🏛 %s\n%s' % (get_msg(user.get('id'), 'year', year), get_msg(user.get('id'), 'choose_dept')), reply_markup=build_university_dept_keyboard(year, user.get('id')))
+            edit_message_text(chat_id, message_id, get_msg(user.get('id'), 'choose_dept'),
+                              reply_markup=build_department_keyboard('ex' if rest == 'exit' else 'ud', user.get('id')))
         return True
 
-    if data.startswith('univ_dept:'):
-        parts = data.split(':')
-        dept_key = parts[1]
-        year = parts[2].replace('y', '')
-        prefix = 'university_%s_y%s' % (dept_key, year)
-        dept_label = dept_key.replace('_', ' ').title()
-        answer_callback_query(callback_id, dept_label)
-        if message_id:
-            edit_message_text(chat_id, message_id, '🏛 %s, %s\n%s' % (dept_label, get_msg(user.get('id'), 'year', year), get_msg(user.get('id'), 'choose_plan')), reply_markup=build_plan_keyboard(prefix, 'univ_yr:%s' % year, user.get('id')))
-        return True
+    if kind in ('ud', 'univ_dept', 'cy', 'cs', 'cbuy', 'ex', 'ebuy'):
+        dept, _, rest = rest.partition(':')
+        if dept not in UNIVERSITY_COURSES:
+            answer_callback_query(callback_id, 'Unknown package')
+            return True
+        page = None
+        if kind in ('ud', 'univ_dept'):
+            page = build_semesters_page(dept, user_id=user.get('id'))
+        elif kind == 'cy':
+            page = build_semesters_page(dept, _picked_courses(dept, rest), user.get('id'))
+        elif kind == 'cs':
+            semester, _, joined = rest.partition(':')
+            if tuple(semester) not in _semesters(dept):
+                answer_callback_query(callback_id, 'Unknown package')
+                return True
+            if len(joined) > MAX_COURSES * 3:
+                answer_callback_query(callback_id, get_msg(user.get('id'), 'courses_full', MAX_COURSES), show_alert=True)
+                return True
+            page = build_courses_page(dept, semester[0], semester[1], _picked_courses(dept, joined), user.get('id'))
+        elif kind == 'ex':
+            page = build_exit_page(dept, user.get('id'))
+        if page:
+            answer_callback_query(callback_id)
+            if message_id:
+                edit_message_text(chat_id, message_id, page[0], reply_markup=page[1])
+            return True
+        if kind == 'ebuy':
+            data, exam_department = 'package:exit-exam', dept
+        else:
+            signs = _picked_courses(dept, rest)
+            if not signs:
+                answer_callback_query(callback_id, 'Unknown package')
+                return True
+            data = 'package:' + picked_product_id(dept, signs)
 
     if data.startswith('package:'):
         package_key = data.split(':', 1)[1]
@@ -3435,7 +3554,7 @@ def handle_callback(update):
         if package_key == 'university-department':
             answer_callback_query(callback_id, 'University Department')
             if message_id:
-                edit_message_text(chat_id, message_id, get_msg(user.get('id'), 'choose_year'), reply_markup=build_university_year_keyboard(user.get('id')))
+                edit_message_text(chat_id, message_id, get_msg(user.get('id'), 'choose_dept'), reply_markup=build_department_keyboard('ud', user.get('id')))
             return True
         if package_key == 'remedial':
             answer_callback_query(callback_id, 'Remedial')
@@ -3467,6 +3586,8 @@ def handle_callback(update):
         answer_callback_query(callback_id, package['label'])
         draft = _new_draft(user.get('id'))
         draft.update({'package': package['key'], 'step': 'phone'})
+        if exam_department:
+            draft['examDepartment'] = exam_department
         _save_draft(user.get('id'), draft)
         if message_id:
             edit_message_reply_markup(chat_id, message_id)

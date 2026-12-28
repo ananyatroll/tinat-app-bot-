@@ -213,10 +213,11 @@ class Buying(BotTestCase):
         seen, queue, products = set(), ['cat:main', 'cat:other'], set()
         while queue:
             data = queue.pop()
-            if data in seen:
+            self.assertLessEqual(len(data.encode()), 64)
+            # Every course by itself is enough here; the mixes have a test of their own
+            if data in seen or (data.startswith(('cs:', 'cy:', 'cbuy:')) and len(data.rpartition(':')[2]) > 3):
                 continue
             seen.add(data)
-            self.assertLessEqual(len(data.encode()), 64)
             self.assertTrue(self.tap(data), data)
             draft = f._get_draft(BUYER) or {}
             if draft.get('step') == 'phone':
@@ -224,10 +225,74 @@ class Buying(BotTestCase):
                 f._save_draft(BUYER, f._new_draft(BUYER))
             else:
                 queue.extend(self.buttons())
-        self.assertEqual(len([p for p in products if p.startswith('university_')]), 15 * 4 * 3)
+        self.assertEqual({p for p in products if p.startswith('university_')},
+                         {'university_%s_course_%s' % (dept, course) for dept, courses in f.UNIVERSITY_COURSES.items() for course in courses})
         self.assertEqual(len([p for p in products if p.startswith('freshman_')]), 6)
         self.assertEqual(len([p for p in products if p.startswith('coc_')]), 7)
         self.assertTrue({'euee-prep', 'remedial_natural', 'remedial_social', 'exit-exam', 'aau_uat', 'uat_aastu_astu', 'uat_all'} <= products)
+
+    def test_courses_of_a_department_are_picked_one_by_one(self):
+        self.tap('package:university-department')
+        self.assertIn('ud:bais', self.buttons())
+        self.tap('ud:bais')
+        self.assertEqual([b for b in self.buttons() if b.startswith('cs:')], ['cs:bais:%d%d:' % (y, s) for y in (2, 3, 4) for s in (1, 2)])
+        self.tap('cs:bais:21:')
+        first, second = [b for b in self.buttons() if b.startswith('cs:')][:2]
+        self.assertFalse([b for b in self.buttons() if b.startswith('cbuy:')])
+        self.tap(first)
+        self.assertIn('Introduction to Management', self.texts()[0])
+        self.assertIn('cs:bais:21:', self.buttons())  # a second tap takes the course back
+        # A course of another semester goes into the same order
+        picked = first.rpartition(':')[2]
+        self.tap('cy:bais:' + picked)
+        self.tap('cs:bais:42:' + picked)
+        other = next(b for b in self.buttons() if b.startswith('cs:') and len(b.rpartition(':')[2]) == 6)
+        self.tap(other)
+        order = next(b for b in self.buttons() if b.startswith('cbuy:'))
+        self.tap(order)
+        draft = f._get_draft(BUYER)
+        self.assertRegex(draft['package'], r'^university_bais_set_[0-9a-z]{6}$')
+        self.assertEqual(f.get_product_price(draft['package']), 20000)
+        self.assertEqual(len(f._base_product_config(draft['package'])['entitlements']), 2)
+
+        # Seven at most, and signs of no course or of another department are left out
+        signs = sorted(f.course_sign(c) for c in f.UNIVERSITY_COURSES['bais'])[:8]
+        self.tap('cs:bais:21:' + ''.join(signs))
+        self.assertEqual(self.texts(), [])
+        longest = max(('cs:%s:21:%s' % (d, 'abc' * f.MAX_COURSES) for d in f.UNIVERSITY_COURSES), key=len)
+        self.assertLessEqual(len(longest), 64)
+        f._save_draft(BUYER, f._new_draft(BUYER))
+        for data in ('cbuy:bais:', 'cbuy:bais:zzzzzz', 'cbuy:nothing:abc', 'cs:bais:99:', 'cs:bais::', 'ex:nothing', 'ebuy:', 'ud:'):
+            self.assertTrue(self.tap(data), data)
+            self.assertIsNone(f._get_draft(BUYER)['package'], data)
+
+    def test_the_exit_exam_asks_for_the_department_and_shows_its_courses(self):
+        self.assertEqual(set(f.EXIT_COURSES), set(f.UNIVERSITY_COURSES))
+        self.tap('cat:main')
+        self.assertIn('cat:exit', self.buttons())
+        self.tap('cat:exit')
+        self.assertEqual(len([b for b in self.buttons() if b.startswith('ex:')]), 15)
+        self.tap('ex:bais')
+        self.assertEqual(self.texts()[0].count('•'), 17)
+        self.assertNotIn('Compiler Design', self.texts()[0])
+        self.tap('ebuy:bais')
+        self.assertEqual(f._get_draft(BUYER)['package'], 'exit-exam')
+        req = self.pay(uid=BUYER)
+        self.assertEqual((req['packageKey'], req['examDepartment']), ('exit-exam', 'bais'))
+        self.assertIn('BAIS', f.build_request_message(req))
+
+    def test_remedial_and_esslce_are_two_packages(self):
+        for esslce in ('euee-prep', 'euee_natural', 'euee_social'):
+            for remedial in ('remedial_natural', 'remedial_social'):
+                self.assertNotEqual(f.app_package_id(esslce), f.app_package_id(remedial))
+                self.assertFalse(set(f.get_product_entitlements(esslce)) & set(f.get_product_entitlements(remedial)))
+        labels = [row[0]['text'] for row in f.build_package_keyboard()['inline_keyboard']]
+        self.assertTrue(labels[0].startswith('ESSLCE Prep (EUEE): '), labels)
+        self.assertTrue(labels[1].startswith('Remedial: '), labels)
+
+    def test_a_list_saved_under_the_old_name_shows_the_new_one(self):
+        saved = [{'key': 'euee-prep', 'label': 'EUEE Prep', 'priceCents': 25000}]
+        self.assertEqual([(p['label'], p['priceCents']) for p in f._clean_packages(saved)], [('ESSLCE Prep (EUEE)', 25000)])
 
     def test_full_purchase_and_activation_for_every_format_of_phone(self):
         for n, phone in enumerate(['0911111111', '911111111', '+251911111111', '251911111111']):
