@@ -34,6 +34,7 @@ import secrets
 import shutil
 import threading
 import time
+import zlib
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl
@@ -1019,9 +1020,52 @@ COURSE_PRODUCT_RE = re.compile(
     r'^university_(%s)_course_([a-z0-9_]+)$' % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
 COURSE_PRICE_CENTS = 10000
 
+# Several courses in one order: university_<department>_set_<three signs for each course>, made by the app.
+COURSE_SET_RE = re.compile(
+    r'^university_(%s)_set_((?:[0-9a-z]{3})+)$' % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
+MAX_COURSES = 7
+# How many percent an order gets cheaper, by the number of courses, e.g. {3: 10}. A number that is missing takes the one
+# before it. Empty until the prices are decided. The app shows COURSE_DISCOUNT_PERCENT of its ProductCatalog.kt; change both.
+COURSE_DISCOUNT_PERCENT = {}
+
 # {department: {course id: name}}, the same list as in the app
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'courses.json'), encoding='utf-8') as _courses_file:
     UNIVERSITY_COURSES = json.load(_courses_file)
+
+
+def course_sign(course_id):
+    """Three signs that stand for a course, the same as in the app."""
+    number = zlib.crc32(course_id.encode('utf-8')) % 36 ** 3
+    digits = '0123456789abcdefghijklmnopqrstuvwxyz'
+    return digits[number // 1296] + digits[number // 36 % 36] + digits[number % 36]
+
+
+def courses_price(count):
+    percent = COURSE_DISCOUNT_PERCENT.get(max((n for n in COURSE_DISCOUNT_PERCENT if n <= count), default=None), 0)
+    # Whole birr, as the app shows it
+    return count * (COURSE_PRICE_CENTS // 100) * (100 - percent) // 100 * 100
+
+
+def _course_set_config(product_id):
+    match = COURSE_SET_RE.match(product_id)
+    if not match:
+        return None
+    dept, joined = match.groups()
+    signs = [joined[i:i + 3] for i in range(0, len(joined), 3)]
+    by_sign = {course_sign(course): course for course in UNIVERSITY_COURSES[dept]}
+    # One course has its own id, and the same courses always make the same order
+    if not 2 <= len(signs) <= MAX_COURSES or signs != sorted(set(signs)) or any(sign not in by_sign for sign in signs):
+        return None
+    courses = [by_sign[sign] for sign in signs]
+    return {
+        'id': product_id,
+        'category': 'university',
+        'label': '%d courses of %s: %s' % (len(courses), dept.replace('_', ' ').title(), ', '.join(UNIVERSITY_COURSES[dept][c] for c in courses)),
+        'priceCents': courses_price(len(courses)),
+        'currency': 'ETB',
+        'entitlements': ['university_%s_course_%s' % (dept, course) for course in courses],
+        'phrasePool': 'university-department',
+    }
 
 
 def _base_product_config(product_id):
@@ -1056,7 +1100,7 @@ def _base_product_config(product_id):
             'entitlements': [product_id],
             'phrasePool': 'university-department',
         }
-    return None
+    return _course_set_config(product_id)
 
 
 def get_product_config(product_id):

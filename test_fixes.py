@@ -317,6 +317,37 @@ class Buying(BotTestCase):
         for unknown in ('university_bais_course_nothing', 'university_economics_course_bais_y2_s1_mgmt', 'university_nonsense_course_bais_y2_s1_mgmt'):
             self.assertIsNone(f.get_product_config(unknown), unknown)
 
+    def test_several_courses_are_one_order(self):
+        two = 'university_bais_set_6lpfmu'  # The same words as in the test of the app
+        cfg = f.get_product_config(two)
+        self.assertIn('Introduction to Management', cfg['label'])
+        self.assertEqual(cfg['priceCents'], 20000)
+        self.assertEqual(set(cfg['entitlements']), {'university_bais_course_bais_y2_s1_mgmt', 'university_bais_course_bais_y2_s1_is'})
+        self.assertEqual(f.app_package_id(two), 'department')
+        for wrong in ('', 'zz', two[-3:], two[-3:] + two[-6:-3], two[-3:] * 2, 'zzzzzz'):
+            self.assertIsNone(f.get_product_config('university_bais_set_' + wrong), wrong)
+
+        for key, courses in f.UNIVERSITY_COURSES.items():
+            signs = sorted(map(f.course_sign, courses))
+            self.assertEqual(len(set(signs)), len(courses), key)
+            product = 'university_%s_set_%s' % (key, ''.join(signs[:7]))
+            link = product.replace('university_', 'u_', 1) + '-en'
+            self.assertRegex(link, r'^[A-Za-z0-9_-]{1,64}$')
+            self.assertEqual(f.read_app_order(link)[0]['key'], product)
+            self.assertIsNone(f.get_product_config('university_%s_set_%s' % (key, ''.join(signs[:8]))))
+
+        # From the link of the app to the code
+        self.say('/start %s-en' % two.replace('university_', 'u_', 1))
+        self.assertIn('200 ETB', self.texts()[0])
+        req = self.buy(two)
+        self.tap('approve:' + req['requestId'], ADMIN)
+        body = self.activate('0911111111', self.code_for(req)).get_json()
+        self.assertEqual((body['package']['id'], body['package']['productId']), ('department', two))
+
+    def test_more_courses_get_cheaper_once_there_is_a_discount(self):
+        with mock.patch.object(f, 'COURSE_PRICE_CENTS', 40000), mock.patch.object(f, 'COURSE_DISCOUNT_PERCENT', {3: 10, 5: 20}):
+            self.assertEqual([f.courses_price(n) // 100 for n in range(1, 8)], [400, 800, 1080, 1440, 1600, 1920, 2240])
+
     def test_unknown_links_and_small_talk_get_an_answer(self):
         self.tap('lang:en')
         for text in ('/start nothing-en', '/start TH-7F92K', '/start exit_exam_full', 'TH-7F92K', 'hello'):
