@@ -1036,19 +1036,23 @@ UNIVERSITY_PRODUCT_RE = re.compile(
 
 COURSE_PRODUCT_RE = re.compile(
     r'^university_(%s)_course_([a-z0-9_]+)$' % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
-COURSE_PRICE_CENTS = 10000
+COURSE_PRICE_CENTS = 15000
 
 # Several courses in one order: university_<department>_set_<three signs for each course>, made by the app.
 COURSE_SET_RE = re.compile(
     r'^university_(%s)_set_((?:[0-9a-z]{3})+)$' % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
 MAX_COURSES = 7
 # How many percent an order gets cheaper, by the number of courses, e.g. {3: 10}. A number that is missing takes the one
-# before it. Empty until the prices are decided. The app shows COURSE_DISCOUNT_PERCENT of its ProductCatalog.kt; change both.
-COURSE_DISCOUNT_PERCENT = {}
+# before it. The app shows COURSE_DISCOUNT_PERCENT of its ProductCatalog.kt; change both.
+COURSE_DISCOUNT_PERCENT = {2: 5, 3: 10, 4: 15, 5: 20, 6: 25, 7: 30}
 
 # {department: {course id: name}}, the same list as in the app
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'courses.json'), encoding='utf-8') as _courses_file:
     UNIVERSITY_COURSES = json.load(_courses_file)
+
+# Courses the app has no lessons for yet. They are not sold until then; take a course out of the file when its lessons are in the app.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'empty_courses.json'), encoding='utf-8') as _empty_file:
+    EMPTY_COURSES = frozenset(json.load(_empty_file))
 
 # {department: [course name]}: what the exit exam of the department asks, the same list as in the app
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'exit_courses.json'), encoding='utf-8') as _exit_file:
@@ -1153,6 +1157,9 @@ def get_product_config(product_id):
 def is_on_sale(product_id):
     """False for products that must not be sold yet. Codes already sold still work."""
     key = str(product_id or '')
+    if key.startswith('university_'):
+        bought = (_base_product_config(key) or {}).get('entitlements', [])
+        return not any(entitlement.partition('_course_')[2] in EMPTY_COURSES for entitlement in bought)
     return COC_ON_SALE or not (key == 'coc' or key.startswith('coc_'))
 
 
@@ -1688,11 +1695,11 @@ def build_department_keyboard(prefix, user_id=None):
 
 # The courses a buyer picks are kept in the buttons themselves, as three signs for each course, so nothing has to be stored.
 def _courses_by_sign(dept):
-    return {course_sign(course): course for course in UNIVERSITY_COURSES[dept]}
+    return {course_sign(course): course for course in UNIVERSITY_COURSES[dept] if course not in EMPTY_COURSES}
 
 def _semesters(dept):
     """[(year, semester)] that have courses. A course id names both, as in bais_y2_s1_mgmt."""
-    return sorted({re.search(r'_y(\d)_s(\d)_', course).groups() for course in UNIVERSITY_COURSES[dept]})
+    return sorted({re.search(r'_y(\d)_s(\d)_', course).groups() for course in UNIVERSITY_COURSES[dept] if course not in EMPTY_COURSES})
 
 def _picked_courses(dept, joined):
     """The signs of real courses only, in the order the order id needs."""
@@ -1722,13 +1729,16 @@ def build_semesters_page(dept, signs=(), user_id=None):
 
 def build_courses_page(dept, year, semester, signs=(), user_id=None):
     rows = []
-    for sign, course in ((course_sign(course), course) for course in UNIVERSITY_COURSES[dept] if '_y%s_s%s_' % (year, semester) in course):
+    for sign, course in ((course_sign(course), course) for course in UNIVERSITY_COURSES[dept]
+                         if '_y%s_s%s_' % (year, semester) in course and course not in EMPTY_COURSES):
         after = [s for s in signs if s != sign] if sign in signs else sorted([*signs, sign])
         rows.append([{'text': ('✅ ' if sign in signs else '⬜ ') + UNIVERSITY_COURSES[dept][course],
                       'callback_data': 'cs:%s:%s%s:%s' % (dept, year, semester, ''.join(after))}])
     text = '\n'.join([
         '%s: %s, %s' % (department_label(dept), get_msg(user_id, 'year', year), get_msg(user_id, 'sem' + semester)),
         get_msg(user_id, 'pick_courses', MAX_COURSES, format_money(COURSE_PRICE_CENTS)),
+        # More courses together are cheaper, which only the prices side by side make clear
+        ', '.join('%d = %s' % (count, format_money(courses_price(count))) for count in range(1, MAX_COURSES + 1)),
     ] + _picked_text(dept, signs, user_id))
     return text, {'inline_keyboard': rows + _order_courses_button(dept, signs, user_id) + [
         [{'text': get_msg(user_id, 'other_semester'), 'callback_data': 'cy:%s:%s' % (dept, ''.join(signs))}],

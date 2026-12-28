@@ -214,7 +214,7 @@ Success (`200`):
 
 `package.id` is the app's own package name, which released app versions compare literally. `package.productId` is exactly what was bought; prefer it.
 
-A single department course has the product id `university_<department>_course_<course id>`, costs 100 ETB and also has `package.id` "department". The bot knows these courses from `courses.json`. When a course is added to the app's department course list, add it to that file too, otherwise its order is refused.
+A single department course has the product id `university_<department>_course_<course id>`, costs 150 ETB and also has `package.id` "department". The bot knows these courses from `courses.json`. When a course is added to the app's department course list, add it to that file too, otherwise its order is refused.
 
 The backend trusts only its own records. It verifies, in order, inside one serialized write lock on `data/vouchers.json`:
 

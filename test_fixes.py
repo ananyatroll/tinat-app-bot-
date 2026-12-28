@@ -226,7 +226,7 @@ class Buying(BotTestCase):
             else:
                 queue.extend(self.buttons())
         self.assertEqual({p for p in products if p.startswith('university_')},
-                         {'university_%s_course_%s' % (dept, course) for dept, courses in f.UNIVERSITY_COURSES.items() for course in courses})
+                         {'university_%s_course_%s' % (dept, course) for dept, courses in f.UNIVERSITY_COURSES.items() for course in courses if course not in f.EMPTY_COURSES})
         self.assertEqual(len([p for p in products if p.startswith('freshman_')]), 6)
         self.assertEqual(len([p for p in products if p.startswith('coc_')]), 7)
         self.assertTrue({'euee-prep', 'remedial_natural', 'remedial_social', 'exit-exam', 'aau_uat', 'uat_aastu_astu', 'uat_all'} <= products)
@@ -237,6 +237,7 @@ class Buying(BotTestCase):
         self.tap('ud:bais')
         self.assertEqual([b for b in self.buttons() if b.startswith('cs:')], ['cs:bais:%d%d:' % (y, s) for y in (2, 3, 4) for s in (1, 2)])
         self.tap('cs:bais:21:')
+        self.assertIn('1 = 150 ETB, 2 = 285 ETB', self.texts()[0])
         first, second = [b for b in self.buttons() if b.startswith('cs:')][:2]
         self.assertFalse([b for b in self.buttons() if b.startswith('cbuy:')])
         self.tap(first)
@@ -252,7 +253,7 @@ class Buying(BotTestCase):
         self.tap(order)
         draft = f._get_draft(BUYER)
         self.assertRegex(draft['package'], r'^university_bais_set_[0-9a-z]{6}$')
-        self.assertEqual(f.get_product_price(draft['package']), 20000)
+        self.assertEqual(f.get_product_price(draft['package']), 28500)
         self.assertEqual(len(f._base_product_config(draft['package'])['entitlements']), 2)
 
         # Seven at most, and signs of no course or of another department are left out
@@ -393,7 +394,7 @@ class Buying(BotTestCase):
     def test_a_single_university_course_can_be_bought(self):
         product = 'university_bais_course_bais_y2_s1_mgmt'
         cfg = f.get_product_config(product)
-        self.assertEqual((cfg['label'], cfg['priceCents'], cfg['entitlements']), ('Introduction to Management (Bais)', 10000, [product]))
+        self.assertEqual((cfg['label'], cfg['priceCents'], cfg['entitlements']), ('Introduction to Management (Bais)', 15000, [product]))
         self.assertEqual(f.app_package_id(product), 'department')
         for unknown in ('university_bais_course_nothing', 'university_economics_course_bais_y2_s1_mgmt', 'university_nonsense_course_bais_y2_s1_mgmt'):
             self.assertIsNone(f.get_product_config(unknown), unknown)
@@ -402,7 +403,7 @@ class Buying(BotTestCase):
         two = 'university_bais_set_6lpfmu'  # The same words as in the test of the app
         cfg = f.get_product_config(two)
         self.assertIn('Introduction to Management', cfg['label'])
-        self.assertEqual(cfg['priceCents'], 20000)
+        self.assertEqual(cfg['priceCents'], 28500)
         self.assertEqual(set(cfg['entitlements']), {'university_bais_course_bais_y2_s1_mgmt', 'university_bais_course_bais_y2_s1_is'})
         self.assertEqual(f.app_package_id(two), 'department')
         for wrong in ('', 'zz', two[-3:], two[-3:] + two[-6:-3], two[-3:] * 2, 'zzzzzz'):
@@ -419,13 +420,31 @@ class Buying(BotTestCase):
 
         # From the link of the app to the code
         self.say('/start %s-en' % two.replace('university_', 'u_', 1))
-        self.assertIn('200 ETB', self.texts()[0])
+        self.assertIn('285 ETB', self.texts()[0])
         req = self.buy(two)
         self.tap('approve:' + req['requestId'], ADMIN)
         body = self.activate('0911111111', self.code_for(req)).get_json()
         self.assertEqual((body['package']['id'], body['package']['productId']), ('department', two))
 
-    def test_more_courses_get_cheaper_once_there_is_a_discount(self):
+    def test_a_course_without_lessons_is_not_sold_but_a_code_for_it_still_works(self):
+        known = {course for courses in f.UNIVERSITY_COURSES.values() for course in courses}
+        self.assertLessEqual(f.EMPTY_COURSES, known)
+        dept, course = next((d, c) for d, courses in f.UNIVERSITY_COURSES.items() for c in courses if c in f.EMPTY_COURSES)
+        product = 'university_%s_course_%s' % (dept, course)
+        self.assertFalse(f.is_on_sale(product))
+        ready = next(c for c in f.UNIVERSITY_COURSES[dept] if c not in f.EMPTY_COURSES)
+        both = 'university_%s_set_%s' % (dept, ''.join(sorted((f.course_sign(course), f.course_sign(ready)))))
+        self.assertFalse(f.is_on_sale(both))
+        self.assertTrue(f.is_on_sale('university_%s_course_%s' % (dept, ready)))
+        # An older app can still ask for it
+        self.say('/start %s-en' % product.replace('university_', 'u_', 1))
+        self.assertIsNone(f._get_draft(BUYER)['package'])
+        self.assertEqual(f._picked_courses(dept, f.course_sign(course)), [])
+        self.assertEqual(f.get_product_config(product)['entitlements'], [product])
+
+    def test_more_courses_get_cheaper(self):
+        # The same prices as in the test of the app
+        self.assertEqual([f.courses_price(n) // 100 for n in range(1, 8)], [150, 285, 405, 510, 600, 675, 735])
         with mock.patch.object(f, 'COURSE_PRICE_CENTS', 40000), mock.patch.object(f, 'COURSE_DISCOUNT_PERCENT', {3: 10, 5: 20}):
             self.assertEqual([f.courses_price(n) // 100 for n in range(1, 8)], [400, 800, 1080, 1440, 1600, 1920, 2240])
 
