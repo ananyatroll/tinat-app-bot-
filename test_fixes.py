@@ -258,7 +258,7 @@ class Buying(BotTestCase):
         self.assertEqual((res.status_code, res.get_json()['error']), (404, 'NOT_FOUND'))
 
     def test_app_gets_its_own_package_names(self):
-        expected = {'euee-prep': 'euee_natural', 'euee_social': 'euee_social', 'exit-exam': 'exit_exam', 'uat_all': 'aau_uat',
+        expected = {'euee-prep': 'euee_natural', 'euee_social': 'euee_social', 'remedial_natural': 'remedial_natural', 'exit-exam': 'exit_exam', 'uat_all': 'aau_uat',
                     'uat_aastu_astu': 'uat_aastu_astu', 'university_economics_y3_sem2': 'department',
                     'freshman_social_science_y1_sem1': 'freshman_social_science_y1_sem1'}
         for n, (product, app_id) in enumerate(expected.items()):
@@ -317,11 +317,12 @@ class Buying(BotTestCase):
         self.assertIn(429, [ask().status_code for _ in range(10)])
 
     def test_every_product_the_app_sells_is_known(self):
-        for product in ('euee_natural', 'euee_social', 'euee_full', 'aau_uat', 'uat_aastu_astu', 'uat_all', 'aau_uat_full',
+        for product in ('euee_natural', 'euee_social', 'euee_full', 'remedial_natural', 'remedial_social', 'aau_uat', 'uat_aastu_astu', 'uat_all', 'aau_uat_full',
                         'exit_exam', 'exit_exam_full', 'department', 'department_full', 'coc_cs_is',
                         'freshman_natural_science_y1_full_year', 'university_psir_y5_full_year'):
             self.assertIsNotNone(f.get_product_config(product), product)
         self.assertEqual(f.get_product_price('uat_all'), 40000)
+        self.assertEqual(f.get_product_price('remedial_social'), f.get_product_price('euee_social'))
         self.assertIsNone(f.get_product_config('university_nonsense_y9_sem7'))
 
     def test_a_single_university_course_can_be_bought(self):
