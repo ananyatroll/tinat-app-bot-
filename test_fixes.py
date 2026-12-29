@@ -228,7 +228,8 @@ class Buying(BotTestCase):
         self.assertEqual({p for p in products if p.startswith('university_')},
                          {'university_%s_course_%s' % (dept, course) for dept, courses in f.UNIVERSITY_COURSES.items() for course in courses if course not in f.EMPTY_COURSES})
         self.assertEqual(len([p for p in products if p.startswith('freshman_')]), 6)
-        self.assertEqual(len([p for p in products if p.startswith('coc_')]), 7)
+        self.assertEqual({p for p in products if p.startswith('coc_')},
+                         {'coc_medicine', 'coc_dentistry', 'coc_pharmacy', 'coc_anaesthesia', 'coc_law'})
         self.assertTrue({'euee-prep', 'remedial_natural', 'remedial_social', 'exit-exam', 'aau_uat', 'uat_aastu_astu', 'uat_all'} <= products)
 
     def test_courses_of_a_department_are_picked_one_by_one(self):
@@ -384,12 +385,29 @@ class Buying(BotTestCase):
 
     def test_every_product_the_app_sells_is_known(self):
         for product in ('euee_natural', 'euee_social', 'euee_full', 'remedial_natural', 'remedial_social', 'aau_uat', 'uat_aastu_astu', 'uat_all', 'aau_uat_full',
-                        'exit_exam', 'exit_exam_full', 'department', 'department_full', 'coc_cs_is',
+                        'exit_exam', 'exit_exam_full', 'department', 'department_full', 'coc_anaesthesia',
                         'freshman_natural_science_y1_full_year', 'university_psir_y5_full_year'):
             self.assertIsNotNone(f.get_product_config(product), product)
         self.assertEqual(f.get_product_price('uat_all'), 40000)
         self.assertEqual(f.get_product_price('remedial_social'), f.get_product_price('euee_social'))
         self.assertIsNone(f.get_product_config('university_nonsense_y9_sem7'))
+        # COC fields without lessons in the app are not products at all
+        for product in ('coc_engineering', 'coc_architecture', 'coc_cs_is', 'coc_medical'):
+            self.assertIsNone(f.get_product_config(product), product)
+            with mock.patch.object(f, 'COC_ON_SALE', True):
+                self.assertFalse(f.is_on_sale(product), product)
+
+    def test_a_semester_without_courses_is_not_sold(self):
+        # No year 5, Psychology has no year 4, Information Sciences year 4 has only semester 1
+        for product in ('university_psir_y5_sem1', 'university_psir_y5_full_year',
+                        'university_psychology_y4_sem1', 'university_psychology_y4_full_year',
+                        'university_information_sciences_y4_sem2',
+                        'university_information_sciences_y4_full_year'):
+            self.assertIsNotNone(f.get_product_config(product), product)  # old codes still resolve
+            self.assertFalse(f.is_on_sale(product), product)
+        for product in ('university_information_sciences_y4_sem1', 'university_psychology_y3_full_year',
+                        'university_bais_y4_full_year'):
+            self.assertTrue(f.is_on_sale(product), product)
 
     def test_a_single_university_course_can_be_bought(self):
         product = 'university_bais_course_bais_y2_s1_mgmt'
