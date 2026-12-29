@@ -967,15 +967,6 @@ CANONICAL_PRODUCTS = {
         'entitlements': ['coc_law'],
         'phrasePool': 'coc/Law',
     },
-    'coc_medical': {
-        'id': 'coc_medical',
-        'category': 'coc',
-        'label': 'Medical COC Exam Preparation',
-        'priceCents': 30000,
-        'currency': 'ETB',
-        'entitlements': ['coc_medical'],
-        'phrasePool': 'coc/Medicine',
-    },
 }
 
 PACKAGES_FILE = _abs_path(os.environ.get('PACKAGES_FILE'), os.path.join(DATA_DIR, 'packages.json'))
