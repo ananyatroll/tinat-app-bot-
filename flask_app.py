@@ -115,8 +115,8 @@ ACCESS_TOKEN_TTL_SECONDS = int(os.environ.get('ACCESS_TOKEN_TTL_SECONDS', str(36
 ANDROID_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_RATE_LIMIT_MAX', str(REDEEM_RATE_LIMIT_MAX)))
 # Many students share one mobile-network IP, so this limit is much looser than the per-phone one.
 ANDROID_IP_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_IP_RATE_LIMIT_MAX', '60'))
-# COC has no lessons in the app yet. Set COC_ON_SALE=true once it does.
-COC_ON_SALE = os.environ.get('COC_ON_SALE', '').strip().lower() == 'true'
+# COC lessons are in the app. Set COC_ON_SALE=false to stop selling COC.
+COC_ON_SALE = os.environ.get('COC_ON_SALE', 'true').strip().lower() == 'true'
 ANDROID_RATE_LIMIT_WINDOW_MS = int(os.environ.get('ANDROID_RATE_LIMIT_WINDOW_MS', str(REDEEM_RATE_LIMIT_WINDOW_MS)))
 
 logging.basicConfig(
@@ -949,32 +949,14 @@ CANONICAL_PRODUCTS = {
         'entitlements': ['coc_pharmacy'],
         'phrasePool': 'coc/Pharmacy',
     },
-    'coc_engineering': {
-        'id': 'coc_engineering',
+    'coc_anaesthesia': {
+        'id': 'coc_anaesthesia',
         'category': 'coc',
-        'label': 'Engineering COC Exam Preparation',
+        'label': 'Anaesthesia COC Exam Preparation',
         'priceCents': 30000,
         'currency': 'ETB',
-        'entitlements': ['coc_engineering'],
-        'phrasePool': 'coc/Engineering',
-    },
-    'coc_architecture': {
-        'id': 'coc_architecture',
-        'category': 'coc',
-        'label': 'Architecture COC Exam Preparation',
-        'priceCents': 30000,
-        'currency': 'ETB',
-        'entitlements': ['coc_architecture'],
-        'phrasePool': 'coc/Architecture',
-    },
-    'coc_cs_is': {
-        'id': 'coc_cs_is',
-        'category': 'coc',
-        'label': 'Computer Science & Information Science COC Preparation',
-        'priceCents': 30000,
-        'currency': 'ETB',
-        'entitlements': ['coc_cs_is'],
-        'phrasePool': 'coc/Computer Science and Information Science',
+        'entitlements': ['coc_anaesthesia'],
+        'phrasePool': 'coc/Medicine',
     },
     'coc_law': {
         'id': 'coc_law',
@@ -1755,9 +1737,7 @@ def build_coc_keyboard():
         ('🩺 Medicine COC Exam', 'coc_medicine'),
         ('🦷 Dental Medicine COC Exam', 'coc_dentistry'),
         ('💊 Pharmacy COC Exam', 'coc_pharmacy'),
-        ('🏗 Engineering COC Exam', 'coc_engineering'),
-        ('🏛 Architecture COC Exam', 'coc_architecture'),
-        ('💻 Computer Science & Info IT/Science COC', 'coc_cs_is'),
+        ('💉 Anaesthesia COC Exam', 'coc_anaesthesia'),
         ('⚖️ Law COC Exam', 'coc_law'),
     ]
     rows = [_price_button(label, key) for label, key in departments]
