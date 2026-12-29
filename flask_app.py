@@ -115,10 +115,8 @@ ACCESS_TOKEN_TTL_SECONDS = int(os.environ.get('ACCESS_TOKEN_TTL_SECONDS', str(36
 ANDROID_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_RATE_LIMIT_MAX', str(REDEEM_RATE_LIMIT_MAX)))
 # Many students share one mobile-network IP, so this limit is much looser than the per-phone one.
 ANDROID_IP_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_IP_RATE_LIMIT_MAX', '60'))
-# COC lessons are in the app 4.7 content and COC_ON_SALE is true there too.
-# Set COC_ON_SALE=false to stop selling COC. Do not deploy this to buyers
-# until the signed 4.7 app is the download: the signed 4.6 app has no COC.
-COC_ON_SALE = os.environ.get('COC_ON_SALE', 'true').strip().lower() == 'true'
+# COC has no lessons in the app yet. Set COC_ON_SALE=true once it does.
+COC_ON_SALE = os.environ.get('COC_ON_SALE', '').strip().lower() == 'true'
 ANDROID_RATE_LIMIT_WINDOW_MS = int(os.environ.get('ANDROID_RATE_LIMIT_WINDOW_MS', str(REDEEM_RATE_LIMIT_WINDOW_MS)))
 
 logging.basicConfig(
@@ -923,8 +921,7 @@ CANONICAL_PRODUCTS = {
         'phrasePool': 'exit-exam',
     },
 
-    # COC Exam Category: only the fields with lessons in the app (ProductCatalog.cocProducts).
-    # Engineering, architecture and computer science COC have no lessons, so they are not sold.
+    # COC Exam Category
     'coc_medicine': {
         'id': 'coc_medicine',
         'category': 'coc',
@@ -952,14 +949,32 @@ CANONICAL_PRODUCTS = {
         'entitlements': ['coc_pharmacy'],
         'phrasePool': 'coc/Pharmacy',
     },
-    'coc_anaesthesia': {
-        'id': 'coc_anaesthesia',
+    'coc_engineering': {
+        'id': 'coc_engineering',
         'category': 'coc',
-        'label': 'Anaesthesia COC Exam Preparation',
+        'label': 'Engineering COC Exam Preparation',
         'priceCents': 30000,
         'currency': 'ETB',
-        'entitlements': ['coc_anaesthesia'],
-        'phrasePool': 'coc/Anaesthesia',
+        'entitlements': ['coc_engineering'],
+        'phrasePool': 'coc/Engineering',
+    },
+    'coc_architecture': {
+        'id': 'coc_architecture',
+        'category': 'coc',
+        'label': 'Architecture COC Exam Preparation',
+        'priceCents': 30000,
+        'currency': 'ETB',
+        'entitlements': ['coc_architecture'],
+        'phrasePool': 'coc/Architecture',
+    },
+    'coc_cs_is': {
+        'id': 'coc_cs_is',
+        'category': 'coc',
+        'label': 'Computer Science & Information Science COC Preparation',
+        'priceCents': 30000,
+        'currency': 'ETB',
+        'entitlements': ['coc_cs_is'],
+        'phrasePool': 'coc/Computer Science and Information Science',
     },
     'coc_law': {
         'id': 'coc_law',
@@ -969,6 +984,15 @@ CANONICAL_PRODUCTS = {
         'currency': 'ETB',
         'entitlements': ['coc_law'],
         'phrasePool': 'coc/Law',
+    },
+    'coc_medical': {
+        'id': 'coc_medical',
+        'category': 'coc',
+        'label': 'Medical COC Exam Preparation',
+        'priceCents': 30000,
+        'currency': 'ETB',
+        'entitlements': ['coc_medical'],
+        'phrasePool': 'coc/Medicine',
     },
 }
 
@@ -1004,9 +1028,29 @@ UNIVERSITY_DEPARTMENTS = [
     ('🧠 Psychology', 'psychology'),
     ('🌐 PSIR (Political Sci & Int Rel)', 'psir'),
     ('⚖️ Ethiopian Law', 'ethiopian_law'),
+    ('🌱 Agriculture and Plant Science', 'agriculture_plant_science'),
+    ('🧬 Biology', 'biology'),
+    ('🧪 Chemistry', 'chemistry'),
+    ('🏗️ Civil Engineering', 'civil_engineering'),
+    ('🌍 Development Studies', 'development_studies'),
+    ('🎓 Education (Educational Planning and Management)', 'education'),
+    ('📚 English Language and Literature', 'english_language_literature'),
+    ('🗺️ Geography and Environmental Studies', 'geography_environmental'),
+    ('🏺 History and Heritage Management', 'history_heritage'),
+    ('🏨 Hotel Management (Hospitality)', 'hotel_management'),
+    ('📰 Journalism and Communication', 'journalism_communication'),
+    ('➗ Mathematics', 'mathematics'),
+    ('🩺 Nursing (BSc Comprehensive Nursing)', 'nursing'),
+    ('💊 Pharmacy (BPharm)', 'pharmacy'),
+    ('🤔 Philosophy', 'philosophy'),
+    ('🏥 Public Health', 'public_health'),
+    ('🤝 Social Work', 'social_work'),
+    ('👥 Sociology', 'sociology'),
+    ('📊 Statistics', 'statistics'),
+    ('✈️ Tourism Management', 'tourism_management'),
 ]
 UNIVERSITY_PRODUCT_RE = re.compile(
-    r'^university_(%s)_y([2-5])_(sem1|sem2|full_year)$'
+    r'^university_(%s)_y([1-5])_(sem1|sem2|full_year)$'
     % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
 
 
@@ -1026,22 +1070,13 @@ COURSE_DISCOUNT_PERCENT = {2: 5, 3: 10, 4: 15, 5: 20, 6: 25, 7: 30}
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'courses.json'), encoding='utf-8') as _courses_file:
     UNIVERSITY_COURSES = json.load(_courses_file)
 
-# Courses the downloadable app has no lessons for yet. They are not sold until then. The 4.7
-# content has lessons for all of them, so clear this file when the signed 4.7 app is the download.
+# Courses the app has no lessons for yet. They are not sold until then; take a course out of the file when its lessons are in the app.
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'empty_courses.json'), encoding='utf-8') as _empty_file:
     EMPTY_COURSES = frozenset(json.load(_empty_file))
 
 # {department: [course name]}: what the exit exam of the department asks, the same list as in the app
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'exit_courses.json'), encoding='utf-8') as _exit_file:
     EXIT_COURSES = json.load(_exit_file)
-
-# The (department, year, semester) that have courses, from the course ids. A semester without
-# courses is not sold: there is no year 5, Psychology has no year 4, and Information Sciences
-# year 4 has only semester 1. The app's ProductCatalog makes the same cut.
-SEMESTERS_WITH_COURSES = frozenset(
-    (dept, int(match.group(1)), int(match.group(2)))
-    for dept, courses in UNIVERSITY_COURSES.items() for course in courses
-    for match in [re.search(r'_y(\d)_s(\d)_', course)] if match)
 
 
 def course_sign(course_id):
@@ -1143,17 +1178,9 @@ def is_on_sale(product_id):
     """False for products that must not be sold yet. Codes already sold still work."""
     key = str(product_id or '')
     if key.startswith('university_'):
-        semester = UNIVERSITY_PRODUCT_RE.match(key)
-        if semester:
-            dept, year, plan = semester.groups()
-            wanted = (1, 2) if plan == 'full_year' else (int(plan[-1]),)
-            return all((dept, int(year), sem) in SEMESTERS_WITH_COURSES for sem in wanted)
         bought = (_base_product_config(key) or {}).get('entitlements', [])
         return not any(entitlement.partition('_course_')[2] in EMPTY_COURSES for entitlement in bought)
-    if key == 'coc' or key.startswith('coc_'):
-        # Only the COC fields with lessons in the app, and only once COC is on sale
-        return COC_ON_SALE and (key == 'coc' or key in CANONICAL_PRODUCTS)
-    return True
+    return COC_ON_SALE or not (key == 'coc' or key.startswith('coc_'))
 
 
 def get_product_price(product_id):
@@ -1748,7 +1775,9 @@ def build_coc_keyboard():
         ('🩺 Medicine COC Exam', 'coc_medicine'),
         ('🦷 Dental Medicine COC Exam', 'coc_dentistry'),
         ('💊 Pharmacy COC Exam', 'coc_pharmacy'),
-        ('💉 Anaesthesia COC Exam', 'coc_anaesthesia'),
+        ('🏗 Engineering COC Exam', 'coc_engineering'),
+        ('🏛 Architecture COC Exam', 'coc_architecture'),
+        ('💻 Computer Science & Info IT/Science COC', 'coc_cs_is'),
         ('⚖️ Law COC Exam', 'coc_law'),
     ]
     rows = [_price_button(label, key) for label, key in departments]
