@@ -115,9 +115,10 @@ ACCESS_TOKEN_TTL_SECONDS = int(os.environ.get('ACCESS_TOKEN_TTL_SECONDS', str(36
 ANDROID_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_RATE_LIMIT_MAX', str(REDEEM_RATE_LIMIT_MAX)))
 # Many students share one mobile-network IP, so this limit is much looser than the per-phone one.
 ANDROID_IP_RATE_LIMIT_MAX = int(os.environ.get('ANDROID_IP_RATE_LIMIT_MAX', '60'))
-# COC lessons are in the app 4.7 content, but students still download the signed 4.6 app,
-# which has no COC. Set COC_ON_SALE=true only once the signed 4.7 app is the download.
-COC_ON_SALE = os.environ.get('COC_ON_SALE', '').strip().lower() == 'true'
+# COC lessons are in the app 4.7 content and COC_ON_SALE is true there too.
+# Set COC_ON_SALE=false to stop selling COC. Do not deploy this to buyers
+# until the signed 4.7 app is the download: the signed 4.6 app has no COC.
+COC_ON_SALE = os.environ.get('COC_ON_SALE', 'true').strip().lower() == 'true'
 ANDROID_RATE_LIMIT_WINDOW_MS = int(os.environ.get('ANDROID_RATE_LIMIT_WINDOW_MS', str(REDEEM_RATE_LIMIT_WINDOW_MS)))
 
 logging.basicConfig(

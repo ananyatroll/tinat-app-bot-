@@ -77,7 +77,7 @@ Notes:
 
 ## Environment variables
 
-- `COC_ON_SALE`: set to `true` to sell COC (Medicine, Dental Medicine, Pharmacy, Anaesthesia and Law, 300 ETB each, the fields with lessons in the app). It is off while students still download the signed 4.6 app, which has no COC; turn it on when the signed 4.7 app is the download. The app's `COC_ON_SALE` in `ProductCatalog.kt` is already `true` in the 4.7 content
+- `COC_ON_SALE`: on by default, selling COC (Medicine, Dental Medicine, Pharmacy, Anaesthesia and Law, 300 ETB each, the fields with lessons in the app 4.7 content, where `COC_ON_SALE` in `ProductCatalog.kt` is also `true`). Set it to `false` to stop. Do not deploy this to buyers until the signed 4.7 app is the download: students still get the signed 4.6 app, which has no COC
 - `BOT_TOKEN`: your Telegram bot token from BotFather
 - `ADMIN_CHAT_ID`: your Telegram numeric user ID or group chat ID that should receive approval requests
 - `SUPPORT_CHAT_ID`: Telegram numeric user ID of the support operator who assigns vouchers. Leave empty to let the admin act as support too. The support account must press `/start` on the bot first.

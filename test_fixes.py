@@ -200,13 +200,14 @@ class Buying(BotTestCase):
         self.tap('approve:' + req['requestId'], ADMIN)
         self.assertEqual(self.activate('0911111111', self.code_for(req)).status_code, 200)
 
-        for data in ('package:coc', 'cat:coc', 'package:coc_law'):
-            self.tap(data, OTHER)
+        with mock.patch.object(f, 'COC_ON_SALE', False):
+            for data in ('package:coc', 'cat:coc', 'package:coc_law'):
+                self.tap(data, OTHER)
+                self.assertIn('not on sale', self.texts(OTHER)[0])
+                self.assertFalse([b for b in self.buttons() if 'coc' in b])
+                self.assertNotEqual((f._get_draft(OTHER) or {}).get('step'), 'phone')
+            self.say('/start coc_law-en', OTHER)
             self.assertIn('not on sale', self.texts(OTHER)[0])
-            self.assertFalse([b for b in self.buttons() if 'coc' in b])
-            self.assertNotEqual((f._get_draft(OTHER) or {}).get('step'), 'phone')
-        self.say('/start coc_law-en', OTHER)
-        self.assertIn('not on sale', self.texts(OTHER)[0])
 
     @mock.patch.object(f, 'COC_ON_SALE', True)
     def test_every_menu_button_leads_somewhere(self):
