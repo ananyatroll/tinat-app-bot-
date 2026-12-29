@@ -1028,9 +1028,29 @@ UNIVERSITY_DEPARTMENTS = [
     ('🧠 Psychology', 'psychology'),
     ('🌐 PSIR (Political Sci & Int Rel)', 'psir'),
     ('⚖️ Ethiopian Law', 'ethiopian_law'),
+    ('🌱 Agriculture and Plant Science', 'agriculture_plant_science'),
+    ('🧬 Biology', 'biology'),
+    ('🧪 Chemistry', 'chemistry'),
+    ('🏗️ Civil Engineering', 'civil_engineering'),
+    ('🌍 Development Studies', 'development_studies'),
+    ('🎓 Education (Educational Planning and Management)', 'education'),
+    ('📚 English Language and Literature', 'english_language_literature'),
+    ('🗺️ Geography and Environmental Studies', 'geography_environmental'),
+    ('🏺 History and Heritage Management', 'history_heritage'),
+    ('🏨 Hotel Management (Hospitality)', 'hotel_management'),
+    ('📰 Journalism and Communication', 'journalism_communication'),
+    ('➗ Mathematics', 'mathematics'),
+    ('🩺 Nursing (BSc Comprehensive Nursing)', 'nursing'),
+    ('💊 Pharmacy (BPharm)', 'pharmacy'),
+    ('🤔 Philosophy', 'philosophy'),
+    ('🏥 Public Health', 'public_health'),
+    ('🤝 Social Work', 'social_work'),
+    ('👥 Sociology', 'sociology'),
+    ('📊 Statistics', 'statistics'),
+    ('✈️ Tourism Management', 'tourism_management'),
 ]
 UNIVERSITY_PRODUCT_RE = re.compile(
-    r'^university_(%s)_y([2-5])_(sem1|sem2|full_year)$'
+    r'^university_(%s)_y([1-5])_(sem1|sem2|full_year)$'
     % '|'.join(key for _, key in UNIVERSITY_DEPARTMENTS))
 
 
