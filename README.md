@@ -77,7 +77,7 @@ Notes:
 
 ## Environment variables
 
-- `COC_ON_SALE`: set to `true` to sell COC again. It is off because the app has no COC lessons yet. Also change `COC_ON_SALE` in the app's `ProductCatalog.kt`
+- `COC_ON_SALE`: set to `true` to sell COC (Medicine, Dental Medicine, Pharmacy, Anaesthesia, Law — the fields the app has lessons for). Keep it off until the app version with COC lessons is the one students install, and change `COC_ON_SALE` in the app's `ProductCatalog.kt` with it
 - `BOT_TOKEN`: your Telegram bot token from BotFather
 - `ADMIN_CHAT_ID`: your Telegram numeric user ID or group chat ID that should receive approval requests
 - `SUPPORT_CHAT_ID`: Telegram numeric user ID of the support operator who assigns vouchers. Leave empty to let the admin act as support too. The support account must press `/start` on the bot first.

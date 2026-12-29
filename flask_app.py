@@ -949,6 +949,17 @@ CANONICAL_PRODUCTS = {
         'entitlements': ['coc_pharmacy'],
         'phrasePool': 'coc/Pharmacy',
     },
+    'coc_anaesthesia': {
+        'id': 'coc_anaesthesia',
+        'category': 'coc',
+        'label': 'Anaesthesia COC Exam Preparation',
+        'priceCents': 30000,
+        'currency': 'ETB',
+        'entitlements': ['coc_anaesthesia'],
+        'phrasePool': 'coc/Anaesthesia',
+    },
+    # Kept so codes already sold still activate; the app has no lessons for
+    # these fields, so is_on_sale refuses new sales of them.
     'coc_engineering': {
         'id': 'coc_engineering',
         'category': 'coc',
@@ -1121,6 +1132,13 @@ def _base_product_config(product_id):
     match = UNIVERSITY_PRODUCT_RE.match(product_id)
     if match:
         dept, year, plan = match.groups()
+        # Only semesters the app has courses for, as in its ProductCatalog:
+        # no Psychology year 4, no year 5 outside the five-year programmes.
+        semesters = {re.search(r'_y(\d)_s(\d)_', course).groups()
+                     for course in UNIVERSITY_COURSES.get(dept, {})}
+        wanted = {(year, '1'), (year, '2')} if plan == 'full_year' else {(year, plan[-1])}
+        if not wanted <= semesters:
+            return None
         base = 'university_%s_y%s' % (dept, year)
         plan_label = {'sem1': 'Semester 1', 'sem2': 'Semester 2', 'full_year': 'Full Academic Year'}[plan]
         is_full = plan == 'full_year'
@@ -1174,13 +1192,27 @@ def get_product_config(product_id):
     return cfg
 
 
+# The COC fields the app has lessons for, as in its ProductCatalog.
+COC_FIELDS = ('coc_medicine', 'coc_dentistry', 'coc_pharmacy', 'coc_anaesthesia', 'coc_law')
+# Menu headings, not products: selling one would open every stream or
+# department behind it for the price of one package.
+MENU_ONLY = ('freshman', 'uat', 'university-department')
+
+
 def is_on_sale(product_id):
     """False for products that must not be sold yet. Codes already sold still work."""
-    key = str(product_id or '')
+    key = PRODUCT_ALIASES.get(str(product_id or ''), str(product_id or ''))
+    if key in MENU_ONLY:
+        return False
+    if key == 'coc':
+        return COC_ON_SALE
     if key.startswith('university_'):
         bought = (_base_product_config(key) or {}).get('entitlements', [])
-        return not any(entitlement.partition('_course_')[2] in EMPTY_COURSES for entitlement in bought)
-    return COC_ON_SALE or not (key == 'coc' or key.startswith('coc_'))
+        return bool(bought) and not any(
+            entitlement.partition('_course_')[2] in EMPTY_COURSES for entitlement in bought)
+    if key.startswith('coc_'):
+        return COC_ON_SALE and key in COC_FIELDS
+    return True
 
 
 def get_product_price(product_id):
@@ -1775,9 +1807,7 @@ def build_coc_keyboard():
         ('🩺 Medicine COC Exam', 'coc_medicine'),
         ('🦷 Dental Medicine COC Exam', 'coc_dentistry'),
         ('💊 Pharmacy COC Exam', 'coc_pharmacy'),
-        ('🏗 Engineering COC Exam', 'coc_engineering'),
-        ('🏛 Architecture COC Exam', 'coc_architecture'),
-        ('💻 Computer Science & Info IT/Science COC', 'coc_cs_is'),
+        ('💉 Anaesthesia COC Exam', 'coc_anaesthesia'),
         ('⚖️ Law COC Exam', 'coc_law'),
     ]
     rows = [_price_button(label, key) for label, key in departments]
@@ -1788,7 +1818,7 @@ def build_package_keyboard(user_id=None):
     rows = [[
         {'text': '%s: %s' % (pkg['label'], format_money(pkg['priceCents'], pkg['currency'])),
          'callback_data': 'cat:exit' if pkg['key'] == 'exit-exam' else 'package:%s' % pkg['key']}
-    ] for pkg in load_packages() if is_on_sale(pkg['key'])]
+    ] for pkg in load_packages() if is_on_sale(pkg['key']) or pkg['key'] in MENU_ONLY]
     # Not in the package list, because the list saved on the server is older than this package
     rows.insert(1, [{'text': 'Remedial: %s' % format_money(get_product_price('remedial_natural')), 'callback_data': 'package:remedial'}])
     if COC_ON_SALE:
@@ -1929,6 +1959,15 @@ def notify_admin(request):
         warnings.append('⚠️ WARNING: this payment is also used in request %s. Check who really paid.' % (
             ', '.join(req.get('requestId') for req in others)))
     # Real messages of the bank also end with a feedback link, so only a message without a receipt link is suspicious.
+    amount = read_sms_details(request.get('paymentSms')).get('amount')
+    if amount:
+        try:
+            paid_cents = round(float(amount.replace(',', '')) * 100)
+        except ValueError:
+            paid_cents = None
+        if paid_cents is not None and paid_cents != request.get('priceCents'):
+            warnings.append('⚠️ WARNING: the SMS amount (%s ETB) is not the package price (%s).' % (
+                amount, format_money(request.get('priceCents'), request.get('currency'))))
     if not request.get('transactionLink') and LINK_IN_TEXT.search(request.get('paymentSms') or ''):
         warnings.append('⚠️ WARNING: there is a link in this message that is not from CBE or Telebirr. Do not open it.')
     send_message(ADMIN_CHAT_ID, build_request_message(request, warnings), parse_mode='Markdown', reply_markup={
@@ -2274,6 +2313,8 @@ def redeem_code(owner_id, phrase, device_id=''):
             status = normalize_voucher_status(entry)
             if status == 'redeemed':
                 return {'error': 'Voucher already redeemed'}
+            if entry.get('revoked'):
+                return {'error': 'Voucher was revoked'}
             if status != 'assigned':
                 return {'error': 'Voucher is not assigned to you yet'}
 
@@ -3842,6 +3883,7 @@ def _redeem_error(message):
         'No matching voucher found': 'INVALID_CODE',
         'Voucher is not assigned to you yet': 'NOT_ASSIGNED',
         'Voucher already redeemed': 'ALREADY_REDEEMED',
+        'Voucher was revoked': 'VOUCHER_REVOKED',
     }
     return mapping.get(message, 'BAD_REQUEST')
 
@@ -3855,7 +3897,9 @@ def android_price_api():
     if not rate_limit_redeem('price-ip:' + _client_ip(), ANDROID_IP_RATE_LIMIT_MAX, ANDROID_RATE_LIMIT_WINDOW_MS):
         return jsonify({'success': False, 'error': 'RATE_LIMITED'}), 429
     price = get_product_price(request.args.get('productId'))
-    if price is None:
+    # Not on sale (a course without lessons, COC while it is off) is refused
+    # the same way, so the app shows no payment details for it.
+    if price is None or not is_on_sale(request.args.get('productId')):
         return jsonify({'success': False, 'error': 'INVALID_PRODUCT_ID'}), 400
     return jsonify({'success': True, 'amount': price // 100}), 200
 

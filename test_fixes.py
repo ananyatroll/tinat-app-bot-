@@ -228,7 +228,7 @@ class Buying(BotTestCase):
         self.assertEqual({p for p in products if p.startswith('university_')},
                          {'university_%s_course_%s' % (dept, course) for dept, courses in f.UNIVERSITY_COURSES.items() for course in courses if course not in f.EMPTY_COURSES})
         self.assertEqual(len([p for p in products if p.startswith('freshman_')]), 6)
-        self.assertEqual(len([p for p in products if p.startswith('coc_')]), 7)
+        self.assertEqual({p for p in products if p.startswith('coc_')}, set(f.COC_FIELDS))
         self.assertTrue({'euee-prep', 'remedial_natural', 'remedial_social', 'exit-exam', 'aau_uat', 'uat_aastu_astu', 'uat_all'} <= products)
 
     def test_courses_of_a_department_are_picked_one_by_one(self):
@@ -366,6 +366,13 @@ class Buying(BotTestCase):
         f.set_product_price('exit-exam', 45000)
         self.assertEqual(price('exit_exam_full').get_json()['amount'], 450)
         self.assertEqual(price('nothing').status_code, 400)
+        # Not on sale is refused too, so the app asks for no money for it
+        empty = next('university_%s_course_%s' % (dept, course)
+                     for dept, courses in f.UNIVERSITY_COURSES.items() for course in courses
+                     if course in f.EMPTY_COURSES)
+        self.assertEqual(price(empty).status_code, 400)
+        self.assertEqual(price('coc_law').status_code, 400)
+        self.assertEqual(price('freshman').status_code, 400)
 
     def test_a_request_for_a_missing_course_goes_to_the_admin(self):
         wish = {'department': 'Law', 'university': 'Hawassa University', 'year': '3', 'semester': '2', 'courseName': 'Tax\nLaw', 'courseCode': 'LAWS 3042'}
@@ -384,12 +391,21 @@ class Buying(BotTestCase):
 
     def test_every_product_the_app_sells_is_known(self):
         for product in ('euee_natural', 'euee_social', 'euee_full', 'remedial_natural', 'remedial_social', 'aau_uat', 'uat_aastu_astu', 'uat_all', 'aau_uat_full',
-                        'exit_exam', 'exit_exam_full', 'department', 'department_full', 'coc_cs_is',
-                        'freshman_natural_science_y1_full_year', 'university_psir_y5_full_year'):
+                        'exit_exam', 'exit_exam_full', 'department', 'department_full', 'coc_anaesthesia',
+                        'freshman_natural_science_y1_full_year', 'university_civil_engineering_y5_full_year'):
             self.assertIsNotNone(f.get_product_config(product), product)
         self.assertEqual(f.get_product_price('uat_all'), 40000)
         self.assertEqual(f.get_product_price('remedial_social'), f.get_product_price('euee_social'))
         self.assertIsNone(f.get_product_config('university_nonsense_y9_sem7'))
+        # Semesters with no courses are not products, and menu headings are not sold
+        for product in ('university_psychology_y4_sem1', 'university_bais_y5_sem1',
+                        'university_information_sciences_y4_full_year', 'university_bais_y1_sem1'):
+            self.assertIsNone(f.get_product_config(product), product)
+        for heading in ('freshman', 'uat', 'university-department', 'department', 'coc_engineering'):
+            self.assertFalse(f.is_on_sale(heading), heading)
+        with mock.patch.object(f, 'COC_ON_SALE', True):
+            self.assertTrue(f.is_on_sale('coc_anaesthesia'))
+            self.assertFalse(f.is_on_sale('coc_cs_is'))
 
     def test_a_single_university_course_can_be_bought(self):
         product = 'university_bais_course_bais_y2_s1_mgmt'
@@ -665,7 +681,8 @@ class BuyerExperience(BotTestCase):
                      '*Receipt:* https://mbreciept.cbe.com.et/v2-abCDefGH1234', '*Sent to:* 1…2222 (Sara Tesfaye Bekele)', 'CBE'):
             self.assertIn(part, question)
         self.assertNotRegex(question, r'\*[^*\n]*\\[^*\n]*\*')
-        for part in ('WARNING', 'forms.gle', 'current balance', 'Payment SMS'):
+        self.assertIn('WARNING: the SMS amount (1,300.50 ETB) is not the package price (300 ETB)', question)
+        for part in ('forms.gle', 'current balance', 'Payment SMS'):
             self.assertNotIn(part, question)
         self.assertEqual(f.read_sms_details(cbe_sms()), {'sender': 'Abebe', 'amount': '300.00', 'receiver': None})
         self.assertEqual(f.read_sms_details('hello'), {'sender': None, 'amount': None, 'receiver': None})
