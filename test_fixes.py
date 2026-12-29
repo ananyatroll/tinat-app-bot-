@@ -272,7 +272,7 @@ class Buying(BotTestCase):
         self.tap('cat:main')
         self.assertIn('cat:exit', self.buttons())
         self.tap('cat:exit')
-        self.assertEqual(len([b for b in self.buttons() if b.startswith('ex:')]), 15)
+        self.assertEqual(len([b for b in self.buttons() if b.startswith('ex:')]), 35)
         self.tap('ex:bais')
         self.assertEqual(self.texts()[0].count('•'), 17)
         self.assertNotIn('Compiler Design', self.texts()[0])
